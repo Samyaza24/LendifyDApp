@@ -1,0 +1,26 @@
+{
+  "canisters": {
+    "loan_dapp_backend": {
+      "main": "src/loan_dapp_backend/main.mo",
+      "type": "motoko"
+    },
+    "loan_dapp_frontend": {
+      "dependencies": [
+        "loan_dapp_backend"
+      ],
+      "source": [
+        "src/loan_dapp_frontend/dist"
+      ],
+      "type": "assets",
+      "workspace": "loan_dapp_frontend"
+    }
+  },
+  "defaults": {
+    "build": {
+      "args": "",
+      "packtool": ""
+    }
+  },
+  "output_env_file": ".env",
+  "version": 1
+}
