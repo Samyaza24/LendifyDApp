@@ -14,5 +14,8 @@
   "type": "module",
   "workspaces": [
     "src/loan_dapp_frontend"
-  ]
+  ],
+  "devDependencies": {
+    "terser": "^5.44.1"
+  }
 }

@@ -1,0 +1,147 @@
+// components/AuthScreen.jsx
+import React from "react";
+import { AuthClient } from "@dfinity/auth-client";
+
+export default function AuthScreen({ onLogin }) {
+  const handleLogin = async () => {
+    const authClient = await AuthClient.create();
+    await authClient.login({
+      identityProvider: "https://identity.ic0.app/#authorize",
+      onSuccess: async () => {
+        onLogin && onLogin();
+        window.location.reload();
+      }
+    });
+  };
+
+  return (
+    <div className="auth-screen">
+      <div className="auth-container">
+        {/* Hero Section */}
+        <div className="auth-hero">
+          <div className="auth-logo">
+            <div className="logo-icon" />
+            <h1 className="auth-title">Loan Tracker DApp</h1>
+          </div>
+          <p className="auth-subtitle">
+            Secure, transparent, and immutable loan tracking on the Internet Computer
+          </p>
+        </div>
+
+        {/* Features Grid */}
+        <div className="features-grid">
+          <div className="feature-card">
+            <div className="feature-icon">🔒</div>
+            <h3>Secure & Private</h3>
+            <p>Your loan data is protected by Internet Computer's advanced cryptography</p>
+          </div>
+          <div className="feature-card">
+            <div className="feature-icon">📝</div>
+            <h3>Immutable Records</h3>
+            <p>All loan events are permanently recorded and cannot be tampered with</p>
+          </div>
+          <div className="feature-card">
+            <div className="feature-icon">⚡</div>
+            <h3>Fast & Reliable</h3>
+            <p>Built on blockchain technology for maximum uptime and performance</p>
+          </div>
+        </div>
+
+        {/* Login Section */}
+        <div className="auth-login-section">
+          <div className="login-card">
+            <h2>Get Started</h2>
+            <p className="login-description">
+              Sign in with your Internet Identity to create and manage loans securely
+            </p>
+            
+            <button className="login-button" onClick={handleLogin}>
+              <div className="login-button-content">
+                <div className="ii-logo">🆔</div>
+                <span>Sign in with Internet Identity</span>
+              </div>
+            </button>
+
+            <div className="login-info">
+                    {
+                      id: 1,
+                      borrower: 'demo-borrower-123',
+                      amount: 50000, // ₱500.00
+                      interestRate: 1200, // 12%
+                      duration: 30,
+                      purpose: 'Business expansion',
+                      collateralType: 'ASSET',
+                      collateralAmount: 60000,
+                      riskLevel: 'LOW',
+                      status: 'PENDING',
+                      createdAt: Date.now() * 1000000,
+                      fundedAt: [],
+                      lender: [],
+                      events: [],
+                      signatures: [],
+                      repayments: []
+                    },
+                    {
+                      id: 2,
+                      borrower: demoPrincipal, // Current user is borrower
+                      amount: 30000, // ₱300.00
+                      interestRate: 1500, // 15%
+                      duration: 15,
+                      purpose: 'Emergency fund',
+                      collateralType: 'CRYPTO',
+                      collateralAmount: 35000,
+                      riskLevel: 'MEDIUM',
+                      status: 'FUNDED',
+                      createdAt: Date.now() * 1000000,
+                      fundedAt: [Date.now() * 1000000],
+                      lender: ['demo-lender-456'], // Someone else funded it
+                      events: [],
+                      signatures: [],
+                      repayments: []
+                    }
+                  ];
+                  
+                  localStorage.setItem('mockLoans', JSON.stringify(sampleLoans));
+                  localStorage.setItem('mockUsers', JSON.stringify([]));
+                  window.location.reload();
+                }}
+              >
+                🚀 Demo Mode (Skip Auth)
+              </button>
+            </div>
+
+            <div className="login-info">
+              <p className="info-text">
+                <strong>New to Internet Identity?</strong><br/>
+                Don't worry! You'll be guided through creating a secure digital identity.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Demo Info */}
+        <div className="demo-info">
+          <h3>Demo Instructions</h3>
+          <div className="demo-steps">
+            <div className="demo-step">
+              <span className="step-number">1</span>
+              <span>Sign in as the first user (Lender)</span>
+            </div>
+            <div className="demo-step">
+              <span className="step-number">2</span>
+              <span>Create a loan with borrower's principal ID</span>
+            </div>
+            <div className="demo-step">
+              <span className="step-number">3</span>
+              <span>Open private/incognito window, sign in as second user (Borrower)</span>
+            </div>
+            <div className="demo-step">
+              <span className="step-number">4</span>
+              <span>Both parties sign to activate the loan</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

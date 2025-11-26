@@ -1,10 +1,8 @@
-// src/loan_dapp_backend/main.mo - Refactored with modular architecture
 import Time "mo:base/Time";
 import Principal "mo:base/Principal";
 import Nat "mo:base/Nat";
 import Text "mo:base/Text";
 
-// Import custom modules
 import Types "./lib/Types";
 import UserManager "./lib/UserManager";
 import LoanManager "./lib/LoanManager";
@@ -18,7 +16,7 @@ actor app {
   type LoanId = Types.LoanId;
   type UserId = Types.UserId;
 
-  // Re-export types for public API
+  // export types for public API
   public type UserAccount = Types.UserAccount;
   public type PrivacySettings = Types.PrivacySettings;
   public type CollateralEscrow = Types.CollateralEscrow;

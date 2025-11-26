@@ -1,0 +1,1216 @@
+// components/CreateLoan.jsx
+import React, { useState, useEffect } from "react";
+import { getActor, getPrincipal } from "../services/actor";
+import { canonicalizeLoan, sha256Hex } from "../utils/hash";
+
+export default function CreateLoan({ onCreated }) {
+  // Loan request state
+  const [amount, setAmount] = useState("");
+  const [interestRate, setInterestRate] = useState("5.0");
+  const [duration, setDuration] = useState("30");
+  const [purpose, setPurpose] = useState("");
+  const [collateralType, setCollateralType] = useState("NONE");
+  const [collateralAmount, setCollateralAmount] = useState("");
+  
+  // Borrower information
+  const [phoneNumber, setPhoneNumber] = useState("");
+  const [employmentStatus, setEmploymentStatus] = useState("");
+  const [monthlyIncome, setMonthlyIncome] = useState("");
+  const [bankAccount, setBankAccount] = useState("");
+  const [identityVerified, setIdentityVerified] = useState(false);
+  
+  // Lender selection
+  const [lenderPrincipal, setLenderPrincipal] = useState("");
+  const [testMode, setTestMode] = useState(false); // Development testing mode
+  
+  // UI state
+  const [currentStep, setCurrentStep] = useState("lender"); // "lender", "borrower", "loan", "terms", "confirm", "complete"
+  const [status, setStatus] = useState("");
+  const [isLoading, setIsLoading] = useState(false);
+  const [loanId, setLoanId] = useState(null);
+  const [agreementAccepted, setAgreementAccepted] = useState(false);
+  const [showSuccessModal, setShowSuccessModal] = useState(false);
+  const [successLoanId, setSuccessLoanId] = useState(null);
+
+
+
+  const validateLenderInfo = () => {
+    if (!lenderPrincipal.trim()) return "Please enter the lender's Internet Identity Principal";
+    // Basic validation - principals are usually long alphanumeric strings with dashes
+    if (lenderPrincipal.length < 20) return "Invalid principal format - too short";
+    return null;
+  };
+
+  const validateBorrowerInfo = () => {
+    if (!phoneNumber.trim()) return "Please provide your phone number";
+    if (!employmentStatus.trim()) return "Please provide your employment status";
+    if (!monthlyIncome || parseFloat(monthlyIncome) <= 0) return "Please provide your monthly income";
+    if (!bankAccount.trim()) return "Please provide your bank account information";
+    return null;
+  };
+
+  const validateLoanForm = () => {
+    const amountNum = parseFloat(amount);
+    const rateNum = parseFloat(interestRate);
+    const durationNum = parseInt(duration);
+    const collateralNum = collateralType !== "NONE" ? parseFloat(collateralAmount) : 0;
+
+    if (!amount || amountNum <= 0) return "Please enter a valid loan amount";
+    if (!interestRate || rateNum < 0 || rateNum > 100) return "Please enter a valid interest rate (0-100%)";
+    if (!duration || durationNum <= 0 || durationNum > 365) return "Please enter a valid duration (1-365 days)";
+    if (collateralType !== "NONE" && (!collateralAmount || collateralNum <= 0)) {
+      return "Please enter a valid collateral amount";
+    }
+
+    return null;
+  };
+
+  const handleLenderNext = () => {
+    const error = validateLenderInfo();
+    if (error) {
+      setStatus(error);
+      return;
+    }
+    setCurrentStep("borrower");
+    setStatus("");
+  };
+
+  const handleBorrowerNext = () => {
+    const error = validateBorrowerInfo();
+    if (error) {
+      setStatus(error);
+      return;
+    }
+    setCurrentStep("loan");
+    setStatus("");
+  };
+
+  const handleLoanNext = () => {
+    const error = validateLoanForm();
+    if (error) {
+      setStatus(error);
+      return;
+    }
+    setCurrentStep("terms");
+    setStatus("");
+  };
+
+  const handleTermsNext = () => {
+    if (!agreementAccepted) {
+      setStatus("Please accept the agreement terms to continue");
+      return;
+    }
+    setCurrentStep("confirm");
+  };
+
+  const handleCloseSuccessModal = () => {
+    setShowSuccessModal(false);
+    
+    // Reset form after modal closes
+    setAmount("");
+    setInterestRate("5.0");
+    setDuration("30");
+    setPurpose("");
+    setCollateralType("NONE");
+    setCollateralAmount("");
+    setPhoneNumber("");
+    setEmploymentStatus("");
+    setMonthlyIncome("");
+    setBankAccount("");
+    setIdentityVerified(false);
+    setAgreementAccepted(false);
+    setLenderPrincipal("");
+    setCurrentStep("lender");
+    setStatus("");
+    setLoanId(null);
+    setSuccessLoanId(null);
+  };
+
+  const handleCreateLoanRequest = async () => {
+
+  const handleCreateLoanRequest = async () => {
+    setIsLoading(true);
+    try {
+      const actor = getActor();
+      if (!actor) throw new Error("Actor not ready");
+      
+      const currentPrincipal = getPrincipal();
+      console.log("CreateLoan - Current user principal:", currentPrincipal);
+
+      const amountInCents = Math.round(parseFloat(amount) * 100);
+      const rateInBasisPoints = Math.round(parseFloat(interestRate) * 100);
+      const durationInDays = parseInt(duration);
+      const collateralInCents = collateralType !== "NONE" ? Math.round(parseFloat(collateralAmount) * 100) : 0;
+
+      // Import Principal from @dfinity/principal
+      const { Principal } = await import('@dfinity/principal');
+      const lenderPrincipalId = Principal.fromText(lenderPrincipal);
+
+      const contractId = await actor.createLoanRequest(
+        amountInCents,
+        rateInBasisPoints,
+        durationInDays,
+        "Personal loan", // Default purpose since we removed the field
+        collateralType,
+        collateralInCents,
+        lenderPrincipalId  // Send directly to specified lender
+      );
+
+      console.log("Created loan with contract ID:", contractId);
+      
+      // Extract loan ID from contract ID (format: LOAN_{id}_{borrower})
+      const loanIdMatch = contractId.match(/LOAN_(\d+)_/);
+      const extractedLoanId = loanIdMatch ? loanIdMatch[1] : "Unknown";
+      
+      setLoanId(contractId);
+      setSuccessLoanId(extractedLoanId);
+      
+      // Show success modal - form reset will happen when modal closes
+      setShowSuccessModal(true);
+      
+      onCreated && onCreated();
+      
+    } catch (err) {
+      setStatus("Error creating loan request: " + String(err));
+      console.error(err);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const formatCurrency = (value) => {
+    const num = parseFloat(value);
+    return isNaN(num) ? "₱0.00" : `₱${num.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  };
+
+  const calculateLoanDetails = () => {
+    const principal = parseFloat(amount) || 0;
+    const annualRate = parseFloat(interestRate) || 0;
+    const days = parseInt(duration) || 0;
+    
+    if (principal <= 0 || annualRate < 0 || days <= 0) {
+      return { totalInterest: 0, totalPayment: 0, dailyPayment: 0 };
+    }
+    
+    // Simple interest calculation: Interest = Principal × Rate × Time
+    const totalInterest = principal * (annualRate / 100) * (days / 365);
+    const totalPayment = principal + totalInterest;
+    const dailyPayment = totalPayment / days;
+    
+    return { totalInterest, totalPayment, dailyPayment };
+  };
+
+  const getRiskColor = () => {
+    if (collateralType === "NONE") return "#f59e0b"; // yellow for medium risk
+    const collateralRatio = (parseFloat(collateralAmount) || 0) / (parseFloat(amount) || 1);
+    if (collateralRatio >= 1) return "#10b981"; // green
+    if (collateralRatio >= 0.5) return "#f59e0b"; // yellow
+    return "#ef4444"; // red
+  };
+
+  const getRiskLevel = () => {
+    if (collateralType === "NONE") return "MEDIUM RISK"; // No collateral = medium risk
+    const collateralRatio = (parseFloat(collateralAmount) || 0) / (parseFloat(amount) || 1);
+    if (collateralRatio >= 1) return "LOW RISK";
+    if (collateralRatio >= 0.5) return "MEDIUM RISK";
+    return "HIGH RISK";
+  };
+
+
+
+  // Lender Selection Step
+  if (currentStep === "lender") {
+    return (
+      <>
+        <div className="card" style={{ marginBottom: 12 }}>
+        <h3>🤝 Select Your Lender</h3>
+        <p className="text-muted">Enter the Internet Identity Principal of the person you want to request a loan from</p>
+        
+        <div style={{ marginBottom: 16 }}>
+          <label className="label">Lender's Internet Identity Principal *</label>
+          <input 
+            className="input" 
+            type="text"
+            placeholder="e.g., abc12-def34-ghi56-jkl78-mno90-pqr12-stu34-vwx56-yz7-8ab-cde" 
+            value={lenderPrincipal}
+            onChange={(e) => setLenderPrincipal(e.target.value)}
+            style={{ color: "#374151", background: "white", fontFamily: "monospace", fontSize: "0.9rem" }}
+          />
+          <small className="text-muted">
+            This loan request will only be visible to you and the lender you specify. 
+            Ask your lender for their principal ID.
+          </small>
+        </div>
+
+        <div style={{ 
+          background: "#f0f9ff", 
+          border: "1px solid #bfdbfe", 
+          borderRadius: "8px", 
+          padding: "12px 16px",
+          marginBottom: "16px" 
+        }}>
+          <p style={{ margin: 0, fontSize: "0.9rem", color: "#1e40af" }}>
+            <strong>💡 Privacy Note:</strong> Only you (borrower) and the specified lender will see this loan request and your personal information. 
+            It will remain private between you and the specified lender.
+          </p>
+        </div>
+
+        {/* Test Mode for Development */}
+        <div style={{ 
+          background: "#fef3c7", 
+          border: "1px solid #fbbf24", 
+          borderRadius: "8px", 
+          padding: "12px 16px",
+          marginBottom: "16px" 
+        }}>
+          <p style={{ margin: "0 0 8px 0", fontSize: "0.85rem", color: "#92400e", fontWeight: "600" }}>
+            🧪 Testing Mode (Development Only)
+          </p>
+          <button 
+            className="button secondary"
+            onClick={() => {
+              const myPrincipal = getPrincipal()?.toString() || "";
+              setLenderPrincipal(myPrincipal);
+              setTestMode(true);
+              setStatus("Test mode: Using your own principal as lender. You can fund your own loan for testing.");
+            }}
+            style={{ fontSize: "0.85rem", padding: "6px 12px" }}
+          >
+            Use My Principal (Self-Test)
+          </button>
+          <p style={{ margin: "6px 0 0 0", fontSize: "0.75rem", color: "#92400e" }}>
+            This allows you to test the full flow without a second account. Remove this in production.
+          </p>
+        </div>
+
+        {status && <div style={{ color: "#ef4444", marginBottom: 16, fontSize: "0.9rem" }}>{status}</div>}
+
+        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+          <button 
+            className="button primary"
+            onClick={handleLenderNext}
+            style={{ minWidth: 120 }}
+          >
+            Continue to Your Information
+          </button>
+        </div>
+      </div>
+      {showSuccessModal && (
+        <div style={{
+          position: "fixed",
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          backgroundColor: "rgba(0, 0, 0, 0.7)",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          zIndex: 9999
+        }}>
+          <div style={{
+            backgroundColor: "#ffffff",
+            borderRadius: "12px",
+            padding: "32px",
+            maxWidth: "500px",
+            width: "90%",
+            boxShadow: "0 10px 40px rgba(0, 0, 0, 0.3)",
+            position: "relative"
+          }}>
+            <button
+              onClick={handleCloseSuccessModal}
+              style={{
+                position: "absolute",
+                top: "12px",
+                right: "12px",
+                background: "none",
+                border: "none",
+                fontSize: "24px",
+                cursor: "pointer",
+                color: "#6b7280",
+                padding: "4px 8px",
+                lineHeight: 1
+              }}
+            >
+              ×
+            </button>
+
+            <div style={{ textAlign: "center", marginBottom: 20 }}>
+              <div style={{ fontSize: "64px", marginBottom: 12 }}>✅</div>
+              <h2 style={{ margin: 0, color: "#059669", fontSize: "1.5em" }}>
+                Loan Request Created Successfully!
+              </h2>
+            </div>
+
+            <div style={{
+              backgroundColor: "#f0fdf4",
+              padding: "16px",
+              borderRadius: "8px",
+              marginBottom: 20,
+              border: "2px solid #86efac"
+            }}>
+              <div style={{ fontSize: "0.9em", color: "#6b7280", marginBottom: 4 }}>
+                Loan Number
+              </div>
+              <div style={{ fontSize: "2em", fontWeight: "bold", color: "#059669" }}>
+                #{successLoanId}
+              </div>
+            </div>
+
+            <p style={{ textAlign: "center", color: "#374151", marginBottom: 24, lineHeight: 1.6 }}>
+              The lender can now review and fund your request.
+            </p>
+          </div>
+        </div>
+      )}
+      </>
+    );
+  }
+
+  // Borrower Information Step
+  if (currentStep === "borrower") {
+    return (
+      <>
+      <div className="card" style={{ marginBottom: 12 }}>
+        <h3>👤 Borrower Information</h3>
+        <p className="text-muted">Provide your information to help the lender assess your loan request</p>
+        
+        <div style={{ marginBottom: 16 }}>
+          <label className="label">Phone Number *</label>
+          <input 
+            className="input" 
+            type="tel"
+            placeholder="+63 XXX XXX XXXX" 
+            value={phoneNumber}
+            onChange={(e) => setPhoneNumber(e.target.value)}
+            style={{ color: "#374151", background: "white" }}
+          />
+        </div>
+
+        <div style={{ marginBottom: 16 }}>
+          <label className="label">Employment Status *</label>
+          <select 
+            className="input"
+            value={employmentStatus}
+            onChange={(e) => setEmploymentStatus(e.target.value)}
+            style={{ color: "#374151", background: "white" }}
+          >
+            <option value="">Select employment status</option>
+            <option value="FULL_TIME">Full-time Employee</option>
+            <option value="PART_TIME">Part-time Employee</option>
+            <option value="SELF_EMPLOYED">Self-employed</option>
+            <option value="STUDENT">Student</option>
+            <option value="UNEMPLOYED">Unemployed</option>
+          </select>
+        </div>
+
+        <div style={{ marginBottom: 16 }}>
+          <label className="label">Monthly Income (₱) *</label>
+          <input 
+            className="input" 
+            type="number"
+            placeholder="Enter monthly income in Philippine Pesos" 
+            value={monthlyIncome}
+            onChange={(e) => setMonthlyIncome(e.target.value)}
+            style={{ color: "#374151", background: "white" }}
+          />
+        </div>
+
+        <div style={{ marginBottom: 16 }}>
+          <label className="label">Bank Account Details *</label>
+          <input 
+            className="input" 
+            type="text"
+            placeholder="Bank name and account number (last 4 digits)" 
+            value={bankAccount}
+            onChange={(e) => setBankAccount(e.target.value)}
+            style={{ color: "#374151", background: "white" }}
+          />
+        </div>
+
+        <div style={{ marginBottom: 20 }}>
+          <label style={{ display: "flex", alignItems: "center", gap: "8px", cursor: "pointer" }}>
+            <input 
+              type="checkbox"
+              checked={identityVerified}
+              onChange={(e) => setIdentityVerified(e.target.checked)}
+            />
+            <span style={{ color: "#374151" }}>I confirm that the information provided is accurate</span>
+          </label>
+        </div>
+
+        {status && <div style={{ color: "#ef4444", marginBottom: 16, fontSize: "0.9rem" }}>{status}</div>}
+
+        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+          <button 
+            className="button primary"
+            onClick={handleBorrowerNext}
+            style={{ minWidth: 120 }}
+          >
+            Continue to Loan Details
+          </button>
+        </div>
+      </div>
+      {showSuccessModal && (
+        <div style={{
+          position: "fixed",
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          backgroundColor: "rgba(0, 0, 0, 0.7)",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          zIndex: 9999
+        }}>
+          <div style={{
+            backgroundColor: "#ffffff",
+            borderRadius: "12px",
+            padding: "32px",
+            maxWidth: "500px",
+            width: "90%",
+            boxShadow: "0 10px 40px rgba(0, 0, 0, 0.3)",
+            position: "relative"
+          }}>
+            <button
+              onClick={handleCloseSuccessModal}
+              style={{
+                position: "absolute",
+                top: "12px",
+                right: "12px",
+                background: "none",
+                border: "none",
+                fontSize: "24px",
+                cursor: "pointer",
+                color: "#6b7280",
+                padding: "4px 8px",
+                lineHeight: 1
+              }}
+            >
+              ×
+            </button>
+
+            <div style={{ textAlign: "center", marginBottom: 20 }}>
+              <div style={{ fontSize: "64px", marginBottom: 12 }}>✅</div>
+              <h2 style={{ margin: 0, color: "#059669", fontSize: "1.5em" }}>
+                Loan Request Created Successfully!
+              </h2>
+            </div>
+
+            <div style={{
+              backgroundColor: "#f0fdf4",
+              padding: "16px",
+              borderRadius: "8px",
+              marginBottom: 20,
+              border: "2px solid #86efac"
+            }}>
+              <div style={{ fontSize: "0.9em", color: "#6b7280", marginBottom: 4 }}>
+                Loan Number
+              </div>
+              <div style={{ fontSize: "2em", fontWeight: "bold", color: "#059669" }}>
+                #{successLoanId}
+              </div>
+            </div>
+
+            <p style={{ textAlign: "center", color: "#374151", marginBottom: 24, lineHeight: 1.6 }}>
+              The lender can now review and fund your request.
+            </p>
+          </div>
+        </div>
+      )}
+      </>
+    );
+  }
+
+  // Loan Agreement/Terms Step
+  if (currentStep === "terms") {
+    const loanDetails = calculateLoanDetails();
+    
+    return (
+      <>
+      <div className="card" style={{ marginBottom: 12 }}>
+        <h3>📋 Loan Agreement Terms</h3>
+        <p className="text-muted">Review and accept the loan agreement terms</p>
+        
+        <div style={{ 
+          background: "#f9fafb", 
+          border: "1px solid #e5e7eb", 
+          borderRadius: "8px", 
+          padding: "16px", 
+          marginBottom: "20px",
+          color: "#374151"
+        }}>
+          <h4 style={{ margin: "0 0 12px 0", color: "#111827" }}>Smart Contract Terms</h4>
+          
+          <div style={{ marginBottom: "8px" }}>
+            <strong>Loan Amount:</strong> {formatCurrency(amount)}
+          </div>
+          <div style={{ marginBottom: "8px" }}>
+            <strong>Interest Rate:</strong> {interestRate}% per annum
+          </div>
+          <div style={{ marginBottom: "8px" }}>
+            <strong>Duration:</strong> {duration} days
+          </div>
+          <div style={{ marginBottom: "8px" }}>
+            <strong>Total Interest:</strong> {formatCurrency(loanDetails.totalInterest)}
+          </div>
+          <div style={{ marginBottom: "8px" }}>
+            <strong>Total Repayment:</strong> {formatCurrency(loanDetails.totalPayment)}
+          </div>
+          <div style={{ marginBottom: "12px" }}>
+            <strong>Daily Payment:</strong> {formatCurrency(loanDetails.dailyPayment)}
+          </div>
+          
+          <hr style={{ margin: "12px 0", border: "1px solid #e5e7eb" }} />
+          
+          <div style={{ fontSize: "0.9rem", lineHeight: "1.5" }}>
+            <p><strong>TERMS AND CONDITIONS:</strong></p>
+            <p>1. <strong>Repayment:</strong> Borrower agrees to repay the total amount of {formatCurrency(loanDetails.totalPayment)} over {duration} days.</p>
+            <p>2. <strong>Late Payment:</strong> A penalty of 2% per day will be applied to overdue payments.</p>
+            <p>3. <strong>Default:</strong> Failure to repay within 7 days after due date constitutes default.</p>
+            <p>4. <strong>Collateral:</strong> {collateralType === "NONE" ? "No collateral provided - unsecured loan." : `Collateral: ${collateralType} worth ${formatCurrency(collateralAmount)}`}</p>
+            <p>5. <strong>Smart Contract:</strong> This agreement is enforced by blockchain smart contract technology.</p>
+            <p>6. <strong>Dispute Resolution:</strong> Any disputes will be resolved through the platform's arbitration system.</p>
+          </div>
+        </div>
+
+        <div style={{ marginBottom: 20 }}>
+          <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", cursor: "pointer" }}>
+            <input 
+              type="checkbox"
+              checked={agreementAccepted}
+              onChange={(e) => setAgreementAccepted(e.target.checked)}
+              style={{ marginTop: "2px" }}
+            />
+            <span style={{ color: "#374151", fontSize: "0.9rem" }}>
+              I have read, understood, and agree to the loan agreement terms and conditions. 
+              I understand this creates a legally binding smart contract.
+            </span>
+          </label>
+        </div>
+
+        {status && <div style={{ color: "#ef4444", marginBottom: 16, fontSize: "0.9rem" }}>{status}</div>}
+
+        <div style={{ display: "flex", justifyContent: "space-between" }}>
+          <button 
+            className="button secondary"
+            onClick={() => setCurrentStep("loan")}
+          >
+            Back to Loan Details
+          </button>
+          <button 
+            className="button primary"
+            onClick={handleTermsNext}
+            style={{ minWidth: 120 }}
+          >
+            Accept & Continue
+          </button>
+        </div>
+      </div>
+      {showSuccessModal && (
+        <div style={{
+          position: "fixed",
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          backgroundColor: "rgba(0, 0, 0, 0.7)",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          zIndex: 9999
+        }}>
+          <div style={{
+            backgroundColor: "#ffffff",
+            borderRadius: "12px",
+            padding: "32px",
+            maxWidth: "500px",
+            width: "90%",
+            boxShadow: "0 10px 40px rgba(0, 0, 0, 0.3)",
+            position: "relative"
+          }}>
+            <button
+              onClick={handleCloseSuccessModal}
+              style={{
+                position: "absolute",
+                top: "12px",
+                right: "12px",
+                background: "none",
+                border: "none",
+                fontSize: "24px",
+                cursor: "pointer",
+                color: "#6b7280",
+                padding: "4px 8px",
+                lineHeight: 1
+              }}
+            >
+              ×
+            </button>
+
+            <div style={{ textAlign: "center", marginBottom: 20 }}>
+              <div style={{ fontSize: "64px", marginBottom: 12 }}>✅</div>
+              <h2 style={{ margin: 0, color: "#059669", fontSize: "1.5em" }}>
+                Loan Request Created Successfully!
+              </h2>
+            </div>
+
+            <div style={{
+              backgroundColor: "#f0fdf4",
+              padding: "16px",
+              borderRadius: "8px",
+              marginBottom: 20,
+              border: "2px solid #86efac"
+            }}>
+              <div style={{ fontSize: "0.9em", color: "#6b7280", marginBottom: 4 }}>
+                Loan Number
+              </div>
+              <div style={{ fontSize: "2em", fontWeight: "bold", color: "#059669" }}>
+                #{successLoanId}
+              </div>
+            </div>
+
+            <p style={{ textAlign: "center", color: "#374151", marginBottom: 24, lineHeight: 1.6 }}>
+              The lender can now review and fund your request.
+            </p>
+          </div>
+        </div>
+      )}
+      </>
+    );
+  }
+
+  if (currentStep === "loan") {
+    const loanDetails = calculateLoanDetails();
+    
+    return (
+      <>
+      <div className="card" style={{ marginBottom: 12 }}>
+        <h3>💰 Create Loan Request</h3>
+        <p className="text-muted">Fill out your loan details for lenders to review</p>
+        
+        {/* SECTION 1: Loan Basics */}
+        <div style={{ marginBottom: 24 }}>
+          <h4 style={{ margin: "0 0 12px 0", color: "#374151", fontSize: "1rem", fontWeight: "600" }}>
+            💵 Loan Amount & Terms
+          </h4>
+          
+          {/* Amount - Make it prominent */}
+          <div style={{ marginBottom: 20 }}>
+            <label className="label" style={{ fontSize: "1rem", fontWeight: "600", marginBottom: "8px" }}>
+              💰 How much do you need? *
+            </label>
+            <input 
+              className="input" 
+              type="number"
+              placeholder="Enter loan amount" 
+              value={amount} 
+              onChange={(e) => setAmount(e.target.value)}
+              min="100"
+              step="50"
+              style={{ 
+                fontSize: "1.3rem", 
+                fontWeight: "600", 
+                padding: "16px",
+                textAlign: "center",
+                background: "#f8fafc",
+                borderWidth: "2px"
+              }}
+            />
+            <small className="text-muted" style={{ display: "block", textAlign: "center", marginTop: "6px", fontSize: "0.9rem" }}>
+              {amount ? formatCurrency(amount) : "Minimum: ₱100"}
+            </small>
+          </div>
+
+          {/* Terms in a compact row */}
+          <div className="form-row">
+            <div style={{ flex: 1 }}>
+              <label className="label">Interest Rate (Annual %) *</label>
+              <input 
+                className="input" 
+                type="number"
+                placeholder="5.0" 
+                value={interestRate} 
+                onChange={(e) => setInterestRate(e.target.value)}
+                min="0.1"
+                max="36"
+                step="0.5"
+              />
+              <small className="text-muted">Per year</small>
+            </div>
+            <div style={{ flex: 1 }}>
+              <label className="label">Loan Period *</label>
+              <input 
+                className="input" 
+                type="number"
+                placeholder="30" 
+                value={duration} 
+                onChange={(e) => setDuration(e.target.value)}
+                min="7"
+                max="365"
+                step="1"
+              />
+              <small className="text-muted">Days (7-365)</small>
+            </div>
+          </div>
+        </div>
+
+        {/* SECTION 3: Collateral */}
+        <div style={{ marginBottom: 24 }}>
+          <h4 style={{ margin: "0 0 12px 0", color: "#374151", fontSize: "1rem", fontWeight: "600" }}>
+            🏦 Security & Collateral
+          </h4>
+          
+          <div className="form-row">
+            <div style={{ flex: 1 }}>
+              <label className="label">Collateral Type</label>
+              <select 
+                className="input" 
+                value={collateralType} 
+                onChange={(e) => setCollateralType(e.target.value)}
+                style={{ fontSize: "0.95rem" }}
+              >
+                <option value="NONE">🤝 No Collateral (Unsecured Loan)</option>
+                <option value="PROPERTY">🏠 Real Estate Property</option>
+                <option value="VEHICLE">🚗 Vehicle (Car/Motorcycle)</option>
+                <option value="JEWELRY">💍 Jewelry & Gold</option>
+                <option value="ELECTRONICS">📱 Electronics & Gadgets</option>
+                <option value="BUSINESS_ASSET">🏭 Business Equipment</option>
+                <option value="CRYPTO">₿ Cryptocurrency</option>
+                <option value="OTHER">📦 Other Valuable Assets</option>
+              </select>
+              <small className="text-muted">Lower risk = Better interest rates</small>
+            </div>
+            {collateralType !== "NONE" && (
+              <div style={{ flex: 1 }}>
+                <label className="label">Estimated Collateral Value *</label>
+                <input 
+                  className="input" 
+                  type="number"
+                  placeholder="Current market value" 
+                  value={collateralAmount} 
+                  onChange={(e) => setCollateralAmount(e.target.value)}
+                  min="0"
+                  step="100"
+                />
+                <small className="text-muted">
+                  {collateralAmount ? formatCurrency(collateralAmount) : "Be realistic with valuation"}
+                </small>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* SECTION 4: Loan Preview */}
+        {amount && duration && interestRate && (
+          <div style={{ 
+            padding: 20, 
+            backgroundColor: "#f8fafc", 
+            border: "2px solid #e2e8f0",
+            borderRadius: 12,
+            marginBottom: 20
+          }}>
+            <h4 style={{ margin: "0 0 16px 0", color: "#1e293b", fontSize: "1.1rem" }}>
+              📊 Loan Summary
+            </h4>
+            
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 16 }}>
+              <div>
+                <div style={{ fontSize: "0.85rem", color: "#64748b", marginBottom: 4 }}>Principal Amount</div>
+                <div style={{ fontSize: "1.2rem", fontWeight: "bold", color: "#059669" }}>
+                  {formatCurrency(amount)}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: "0.85rem", color: "#64748b", marginBottom: 4 }}>Total Interest</div>
+                <div style={{ fontSize: "1.2rem", fontWeight: "bold", color: "#dc2626" }}>
+                  {formatCurrency(loanDetails.totalInterest)}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: "0.85rem", color: "#64748b", marginBottom: 4 }}>Total Repayment</div>
+                <div style={{ fontSize: "1.2rem", fontWeight: "bold", color: "#1e293b" }}>
+                  {formatCurrency(loanDetails.totalPayment)}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: "0.85rem", color: "#64748b", marginBottom: 4 }}>Daily Payment</div>
+                <div style={{ fontSize: "1.2rem", fontWeight: "bold", color: "#7c3aed" }}>
+                  {formatCurrency(loanDetails.dailyPayment)}
+                </div>
+              </div>
+            </div>
+            
+            <div style={{ 
+              padding: 12, 
+              backgroundColor: getRiskColor() + "15", 
+              border: `1px solid ${getRiskColor()}40`, 
+              borderRadius: 8,
+              display: "flex",
+              alignItems: "center",
+              gap: 8
+            }}>
+              <div style={{ 
+                width: 8, 
+                height: 8, 
+                borderRadius: "50%", 
+                backgroundColor: getRiskColor() 
+              }}></div>
+              <div style={{ fontSize: "0.9rem", fontWeight: "600", color: getRiskColor() }}>
+                {getRiskLevel()}
+              </div>
+              <div style={{ fontSize: "0.85rem", color: "#64748b", marginLeft: "auto" }}>
+                {duration} days • {interestRate}% annual rate
+              </div>
+            </div>
+          </div>
+        )}
+        
+        <div className="controls">
+          <div style={{ display: "flex", justifyContent: "space-between" }}>
+            <button 
+              className="button secondary" 
+              onClick={() => setCurrentStep("borrower")}
+            >
+              ← Back to Profile
+            </button>
+            <button 
+              className="button primary" 
+              onClick={handleLoanNext}
+              style={{ padding: "12px 24px", fontSize: "1rem" }}
+            >
+              Continue to Terms →
+            </button>
+          </div>
+          <span className="small" style={{ marginLeft: 12, color: "#dc2626" }}>{status}</span>
+        </div>
+      </div>
+      {showSuccessModal && (
+        <div style={{
+          position: "fixed",
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          backgroundColor: "rgba(0, 0, 0, 0.7)",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          zIndex: 9999
+        }}>
+          <div style={{
+            backgroundColor: "#ffffff",
+            borderRadius: "12px",
+            padding: "32px",
+            maxWidth: "500px",
+            width: "90%",
+            boxShadow: "0 10px 40px rgba(0, 0, 0, 0.3)",
+            position: "relative"
+          }}>
+            <button
+              onClick={handleCloseSuccessModal}
+              style={{
+                position: "absolute",
+                top: "12px",
+                right: "12px",
+                background: "none",
+                border: "none",
+                fontSize: "24px",
+                cursor: "pointer",
+                color: "#6b7280",
+                padding: "4px 8px",
+                lineHeight: 1
+              }}
+            >
+              ×
+            </button>
+
+            <div style={{ textAlign: "center", marginBottom: 20 }}>
+              <div style={{ fontSize: "64px", marginBottom: 12 }}>✅</div>
+              <h2 style={{ margin: 0, color: "#059669", fontSize: "1.5em" }}>
+                Loan Request Created Successfully!
+              </h2>
+            </div>
+
+            <div style={{
+              backgroundColor: "#f0fdf4",
+              padding: "16px",
+              borderRadius: "8px",
+              marginBottom: 20,
+              border: "2px solid #86efac"
+            }}>
+              <div style={{ fontSize: "0.9em", color: "#6b7280", marginBottom: 4 }}>
+                Loan Number
+              </div>
+              <div style={{ fontSize: "2em", fontWeight: "bold", color: "#059669" }}>
+                #{successLoanId}
+              </div>
+            </div>
+
+            <p style={{ textAlign: "center", color: "#374151", marginBottom: 24, lineHeight: 1.6 }}>
+              The lender can now review and fund your request.
+            </p>
+          </div>
+        </div>
+      )}
+      </>
+    );
+  }
+
+  if (currentStep === "confirm") {
+    const loanDetails = calculateLoanDetails();
+    
+    return (
+      <>
+      <div className="card" style={{ marginBottom: 12 }}>
+        <h3>📋 Confirm Loan Request</h3>
+        <p className="text-muted">Review your loan details before submitting your request</p>
+        
+        <div style={{ 
+          backgroundColor: "#f8f9fa", 
+          padding: 16, 
+          borderRadius: 8, 
+          marginBottom: 16,
+          border: "1px solid #e9ecef"
+        }}>
+          <div className="confirm-row">
+            <span>Loan Amount:</span>
+            <strong>{formatCurrency(amount)}</strong>
+          </div>
+          <div className="confirm-row">
+            <span>Interest Rate:</span>
+            <strong>{interestRate}% APR</strong>
+          </div>
+          <div className="confirm-row">
+            <span>Duration:</span>
+            <strong>{duration} days</strong>
+          </div>
+          <div className="confirm-row">
+            <span>Purpose:</span>
+            <strong>{purpose}</strong>
+          </div>
+          <div className="confirm-row">
+            <span>Collateral:</span>
+            <strong>{collateralType === "NONE" ? "None" : `${collateralType} - ${formatCurrency(collateralAmount)}`}</strong>
+          </div>
+          <hr style={{ margin: "12px 0", border: "none", borderTop: "1px solid #dee2e6" }} />
+          <div className="confirm-row">
+            <span>Risk Level:</span>
+            <strong style={{ color: getRiskColor() }}>{getRiskLevel()}</strong>
+          </div>
+          <div className="confirm-row">
+            <span>Daily Payment:</span>
+            <strong>{formatCurrency(loanDetails.dailyPayment)}</strong>
+          </div>
+          <div className="confirm-row">
+            <span>Total Interest:</span>
+            <strong>{formatCurrency(loanDetails.totalInterest)}</strong>
+          </div>
+          <div className="confirm-row">
+            <span>Total Repayment:</span>
+            <strong>{formatCurrency(loanDetails.totalPayment)}</strong>
+          </div>
+        </div>
+        
+        <div className="controls">
+          <button 
+            className="button secondary" 
+            onClick={() => setCurrentStep("loan")}
+            disabled={isLoading}
+          >
+            ← Back to Edit
+          </button>
+          <button 
+            className="button primary" 
+            onClick={handleCreateLoanRequest}
+            disabled={isLoading}
+          >
+            {isLoading ? "Creating..." : "Submit Loan Request"}
+          </button>
+        </div>
+        <div style={{ marginTop: 8 }}>
+          <span className="small">{status}</span>
+        </div>
+      </div>
+      {showSuccessModal && (
+        <div style={{
+          position: "fixed",
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          backgroundColor: "rgba(0, 0, 0, 0.7)",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          zIndex: 9999
+        }}>
+          <div style={{
+            backgroundColor: "#ffffff",
+            borderRadius: "12px",
+            padding: "32px",
+            maxWidth: "500px",
+            width: "90%",
+            boxShadow: "0 10px 40px rgba(0, 0, 0, 0.3)",
+            position: "relative"
+          }}>
+            <button
+              onClick={handleCloseSuccessModal}
+              style={{
+                position: "absolute",
+                top: "12px",
+                right: "12px",
+                background: "none",
+                border: "none",
+                fontSize: "24px",
+                cursor: "pointer",
+                color: "#6b7280",
+                padding: "4px 8px",
+                lineHeight: 1
+              }}
+            >
+              ×
+            </button>
+
+            <div style={{ textAlign: "center", marginBottom: 20 }}>
+              <div style={{ fontSize: "64px", marginBottom: 12 }}>✅</div>
+              <h2 style={{ margin: 0, color: "#059669", fontSize: "1.5em" }}>
+                Loan Request Created Successfully!
+              </h2>
+            </div>
+
+            <div style={{
+              backgroundColor: "#f0fdf4",
+              padding: "16px",
+              borderRadius: "8px",
+              marginBottom: 20,
+              border: "2px solid #86efac"
+            }}>
+              <div style={{ fontSize: "0.9em", color: "#6b7280", marginBottom: 4 }}>
+                Loan Number
+              </div>
+              <div style={{ fontSize: "2em", fontWeight: "bold", color: "#059669" }}>
+                #{successLoanId}
+              </div>
+            </div>
+
+            <p style={{ textAlign: "center", color: "#374151", marginBottom: 24, lineHeight: 1.6 }}>
+              The lender can now review and fund your request.
+            </p>
+          </div>
+        </div>
+      )}
+      </>
+    );
+  }
+
+  if (currentStep === "complete") {
+    return (
+      <>
+      <div className="card" style={{ marginBottom: 12 }}>
+        <h3>✅ Loan Request Created!</h3>
+        <div style={{ 
+          textAlign: "center", 
+          padding: 20,
+          backgroundColor: "#10b981",
+          color: "white",
+          borderRadius: 8,
+          marginBottom: 16
+        }}>
+          <div style={{ fontSize: "2em", marginBottom: 8 }}>🎉</div>
+          <div style={{ fontSize: "1.2em", fontWeight: "bold" }}>
+            Loan Request #{loanId?.toString()}
+          </div>
+          <div style={{ fontSize: "0.9em", opacity: 0.9, marginTop: 4 }}>
+            Your loan request has been submitted successfully
+          </div>
+        </div>
+        
+        <div className="text-center">
+          <p>Lenders can now review and fund your loan request.</p>
+          <p>You'll be notified when a lender shows interest!</p>
+        </div>
+      </div>
+      {showSuccessModal && (
+        <div style={{
+          position: "fixed",
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          backgroundColor: "rgba(0, 0, 0, 0.7)",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          zIndex: 9999
+        }}>
+          <div style={{
+            backgroundColor: "#ffffff",
+            borderRadius: "12px",
+            padding: "32px",
+            maxWidth: "500px",
+            width: "90%",
+            boxShadow: "0 10px 40px rgba(0, 0, 0, 0.3)",
+            position: "relative"
+          }}>
+            <button
+              onClick={handleCloseSuccessModal}
+              style={{
+                position: "absolute",
+                top: "12px",
+                right: "12px",
+                background: "none",
+                border: "none",
+                fontSize: "24px",
+                cursor: "pointer",
+                color: "#6b7280",
+                padding: "4px 8px",
+                lineHeight: 1
+              }}
+            >
+              ×
+            </button>
+
+            <div style={{ textAlign: "center", marginBottom: 20 }}>
+              <div style={{ fontSize: "64px", marginBottom: 12 }}>✅</div>
+              <h2 style={{ margin: 0, color: "#059669", fontSize: "1.5em" }}>
+                Loan Request Created Successfully!
+              </h2>
+            </div>
+
+            <div style={{
+              backgroundColor: "#f0fdf4",
+              padding: "16px",
+              borderRadius: "8px",
+              marginBottom: 20,
+              border: "2px solid #86efac"
+            }}>
+              <div style={{ fontSize: "0.9em", color: "#6b7280", marginBottom: 4 }}>
+                Loan Number
+              </div>
+              <div style={{ fontSize: "2em", fontWeight: "bold", color: "#059669" }}>
+                #{successLoanId}
+              </div>
+            </div>
+
+            <p style={{ textAlign: "center", color: "#374151", marginBottom: 24, lineHeight: 1.6 }}>
+              The lender can now review and fund your request.
+            </p>
+          </div>
+        </div>
+      )}
+      </>
+    );
+  }
+
+  // Fallback - should not reach here, but just in case
+  return (
+    <div className="card" style={{ marginBottom: 12 }}>
+      <h3>⚠️ Error</h3>
+      <p>Invalid step: {currentStep}</p>
+      <button className="button primary" onClick={() => setCurrentStep("lender")}>
+        Start Over
+      </button>
+    </div>
+  );
+}
