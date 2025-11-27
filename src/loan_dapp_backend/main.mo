@@ -2,6 +2,8 @@ import Time "mo:base/Time";
 import Principal "mo:base/Principal";
 import Nat "mo:base/Nat";
 import Text "mo:base/Text";
+import Int "mo:base/Int";
+import Array "mo:base/Array";
 
 import Types "./lib/Types";
 import UserManager "./lib/UserManager";
@@ -9,6 +11,7 @@ import LoanManager "./lib/LoanManager";
 import SmartContractManager "./lib/SmartContractManager";
 import RepaymentController "./lib/RepaymentController";
 import NotificationController "./lib/NotificationController";
+
 
 actor app {
   // Type aliases for public API
@@ -405,7 +408,24 @@ actor app {
                 let success = repaymentController.confirmRepayment(repaymentId, msg.caller, notes, now());
                 
                 if (success) {
+                  // Create event history entry for the confirmed repayment
+                  let timestamp = now();
+                  let eventHash = "repayment-confirmed:" # repaymentId # ":" # Nat.toText(log.amount) # ":" # Int.toText(timestamp);
+                  ignore loanManager.addRepayment(log.loanId, msg.caller, log.amount, "Confirmed by lender: " # notes, eventHash, timestamp);
+                  
+                  // Update loan's total repaid amount
+                  ignore loanManager.updateTotalRepaid(log.loanId, log.amount);
+                  
+                  // Update user statistics - both borrower and lender
+                  ignore userManager.updateTotalBorrowed(loan.borrower, log.amount);
+                  ignore userManager.updateTotalLent(lender, log.amount);
+                  
+                  // Award credit bonus for on-time payment
+                  ignore userManager.addPaymentBonus(loan.borrower);
+                  
+                  // Send notification
                   ignore notificationController.notifyRepaymentConfirmed(log.submittedBy, log.loanId, repaymentId, log.amount, now());
+                  
                   #ok("Repayment confirmed successfully")
                 } else {
                   #err("Failed to confirm repayment")
@@ -533,7 +553,26 @@ actor app {
         case (?log) {
           ignore notificationController.notifyRepaymentConfirmed(log.submittedBy, log.loanId, repaymentId, log.amount, now());
           
-          // TODO: Update credit score, badges, etc.
+          // Update credit score and badges for successful repayment
+          switch (userManager.getAccount(log.submittedBy)) {
+            case (?borrowerAccount) {
+              // Increase credit score by 5 points for timely repayment
+              let newScore = borrowerAccount.creditScore + 5;
+              ignore userManager.updateCreditScore(log.submittedBy, newScore);
+              
+              // Award "Reliable Payer" badge after 5 successful repayments
+              let totalConfirmedRepayments = repaymentController.getUserConfirmedRepaymentCount(log.submittedBy);
+              if (totalConfirmedRepayments >= 5) {
+                ignore userManager.awardBadge(log.submittedBy, "reliable_payer", "Reliable Payer", "Completed 5 successful repayments", now());
+              };
+              
+              // Award "Perfect Borrower" badge after 10 successful repayments
+              if (totalConfirmedRepayments >= 10) {
+                ignore userManager.awardBadge(log.submittedBy, "perfect_borrower", "Perfect Borrower", "Completed 10 successful repayments", now());
+              };
+            };
+            case null {};
+          };
         };
         case null {};
       };
@@ -594,9 +633,35 @@ actor app {
             let success = loanManager.updateLoanStatus(loanId, Types.STATUS_DEFAULTED);
             
             if (success) {
-              // Apply credit score penalty to borrower
-              // This will be handled in UserManager
-              // TODO: Update borrower profile with -100 score, add defaulted loan marker
+              // Apply severe credit score penalty to borrower
+              switch (userManager.getAccount(loan.borrower)) {
+                case (?borrowerAccount) {
+                  // Decrease credit score by 100 points for default
+                  let newScore = if (borrowerAccount.creditScore > 100) {
+                    Nat.sub(borrowerAccount.creditScore, 100)
+                  } else {
+                    0 // Minimum score is 0
+                  };
+                  ignore userManager.updateCreditScore(loan.borrower, newScore);
+                  
+                  // Increment defaulted loans counter
+                  ignore userManager.incrementDefaultedLoans(loan.borrower);
+                  
+                  // Send notification to borrower
+                  ignore notificationController.createNotification(
+                    loan.borrower,
+                    "borrower",
+                    "loan_defaulted",
+                    "Loan Marked as Defaulted",
+                    "Your loan has been marked as defaulted by the lender. Your credit score has been reduced.",
+                    ?loanId,
+                    null,
+                    null,
+                    now()
+                  );
+                };
+                case null {};
+              };
             };
 
             success
@@ -608,16 +673,100 @@ actor app {
     }
   };
 
-  // Check for overdue loans (can be called by anyone or automated)
-  public func checkAndNotifyOverdueLoans() : async [LoanId] {
+// Check for overdue loans (can be called by anyone or automated)
+public func checkAndNotifyOverdueLoans() : async [LoanId] {
     let allLoans = loanManager.getLoans();
     let currentTime = now();
-    var overdueLoans : [LoanId] = [];
+    var overdueLoansArray : [LoanId] = [];
 
-    // TODO: Implement logic to check due dates and send notifications
-    // This would iterate through active loans, check dueDate vs currentTime
-    // Send notifications to borrowers for loans that are overdue
+    // --- Fixed-Point Math Constants for high precision (Scale = 10^10) ---
+    // All financial calculations use this scale to avoid precision loss from division.
+    let FIXED_POINT_SCALE : Int = 10_000_000_000;
+    let DAYS_IN_YEAR : Int = 365;
+    let BASIS_POINT_FACTOR : Int = 10_000; // 10000 BP = 100%
 
-    overdueLoans
+    // --- Protocol Parameters ---
+    let LATE_PENALTY_RATE_BP : Int = 500; // 500 BP = 5.00% annual penalty added to base APR
+
+    // Iterate through all active loans and check for overdue payments
+    for (loan in allLoans.vals()) {
+        // Only check active loans
+        if (loan.status == Types.STATUS_ACTIVE) {
+            // Calculate due date based on loan creation + duration
+            // Note: Duration is assumed to be in days (Int.abs(loan.duration)).
+            let durationInNanoseconds : Int = Int.abs(loan.duration) * 24 * 60 * 60 * 1_000_000_000;
+            let dueDate = loan.createdAt + durationInNanoseconds;
+            
+            // Check if loan is overdue
+            if (currentTime > dueDate) {
+                // --- 1. OVERDUE TIME CALCULATION ---
+                let overdueNanoseconds = currentTime - dueDate;
+                let overdueDays = overdueNanoseconds / (24 * 60 * 60 * 1_000_000_000);
+                
+                // --- 2. PRINCIPAL AND REPAID AMOUNTS (Scaled) ---
+                // Scale amounts immediately for math stability
+                let totalPaidScaled : Int = repaymentController.getConfirmedTotal(loan.id) * FIXED_POINT_SCALE;
+                let loanAmountScaled : Int = loan.amount * FIXED_POINT_SCALE;
+                let interestRateBP : Int = loan.interestRate;
+                
+                // --- 3. CALCULATE TOTAL INTEREST OWED AT MATURITY (Scaled) ---
+                // Standard Interest Formula: (Loan Amount * APR_BP * Term Days) / (DAYS_IN_YEAR * BASIS_POINT_FACTOR)
+                let interestAmountTerm : Int = 
+                    (loanAmountScaled * interestRateBP * Int.abs(loan.duration)) / 
+                    (DAYS_IN_YEAR * BASIS_POINT_FACTOR);
+
+                // --- 4. CALCULATE LATE INTEREST (Scaled) ---
+                // Late Rate: Base APR + Penalty Rate
+                let totalDailyRateBP : Int = interestRateBP + LATE_PENALTY_RATE_BP;
+
+                // Late Interest Formula: (Loan Amount * Total Daily Rate * Overdue Days) / (DAYS_IN_YEAR * BASIS_POINT_FACTOR)
+                let lateInterest : Int = 
+                    (loanAmountScaled * totalDailyRateBP * Int.abs(overdueDays)) / 
+                    (DAYS_IN_YEAR * BASIS_POINT_FACTOR);
+
+                // --- 5. CALCULATE TOTAL OWED (Scaled) ---
+                // Total Owed = Principal + Term Interest + Late Interest
+                let totalOwedScaled : Int = loanAmountScaled + interestAmountTerm + lateInterest;
+                
+                // Check if there's still balance remaining (Scaled comparison)
+                if (totalPaidScaled < totalOwedScaled) {
+                    overdueLoansArray := Array.append(overdueLoansArray, [loan.id]);
+                    
+                    // Send notification to borrower about overdue payment
+                    ignore notificationController.createNotification(
+                        loan.borrower,
+                        "borrower",
+                        "payment_overdue",
+                        "Payment Overdue",
+                        "Your loan payment is " # Nat.toText(Int.abs(overdueDays)) # " days overdue. Please make a payment as soon as possible.",
+                        ?loan.id,
+                        null,
+                        null,
+                        currentTime
+                    );
+                    
+                    // Notify lender as well
+                    switch (loan.lender) {
+                        case (?lender) {
+                            ignore notificationController.createNotification(
+                                lender,
+                                "lender",
+                                "borrower_overdue",
+                                "Borrower Payment Overdue",
+                                "Loan #" # Nat.toText(loan.id) # " is " # Nat.toText(Int.abs(overdueDays)) # " days overdue.",
+                                ?loan.id,
+                                null,
+                                null,
+                                currentTime
+                            );
+                        };
+                        case null {};
+                    };
+                };
+            };
+        };
+    };
+
+    overdueLoansArray 
   };
 };

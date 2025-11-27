@@ -22,9 +22,18 @@ export default function LoanRequests({ onLoanFunded }) {
       const actor = getActor();
       if (!actor) return;
       
-      // Get all loans and filter for PENDING status
+      const myPrincipal = getPrincipal();
+      
+      // Get all loans and filter for PENDING status targeted at ME
       const allLoans = await actor.listAllLoans();
-      const pending = allLoans.filter(loan => loan.status === "PENDING");
+      const pending = allLoans.filter(loan => {
+        if (loan.status !== "PENDING") return false;
+        // Only show loans where I'm the targeted lender (not the borrower)
+        if (loan.targetLender && loan.targetLender[0]) {
+          return loan.targetLender[0].toString() === myPrincipal;
+        }
+        return false;
+      });
       setPendingLoans(pending);
 
       // Load borrower profiles for each pending loan
@@ -64,17 +73,20 @@ export default function LoanRequests({ onLoanFunded }) {
       
       const success = await actor.fundLoan(loanId);
       if (success) {
-        const message = `🎉 Loan funded successfully! The borrower has been notified and both parties need to sign.`;
+        const message = `🎉 SUCCESS! Loan funded! Both parties must now sign the agreement.`;
         setStatus(message);
         setToast({
           message: message,
-          type: "success",
-          duration: 20000 // Show for 20 seconds
+          type: "success"
         });
+        
+        // Keep toast visible for 8 seconds
+        setTimeout(() => setToast(null), 8000);
+        
         await loadPendingLoans(); // Refresh the list
         onLoanFunded && onLoanFunded();
-        // Clear status after 5 seconds
-        setTimeout(() => setStatus(""), 5000);
+        // Clear status after 8 seconds
+        setTimeout(() => setStatus(""), 8000);
       } else {
         const message = "Failed to fund loan. It may have been funded by another lender.";
         setStatus(message);
@@ -438,19 +450,6 @@ export default function LoanRequests({ onLoanFunded }) {
             </div>
 
             <div style={{ display: "flex", justifyContent: "flex-end", gap: "12px", alignItems: "center" }}>
-              {loan.borrower.toString() === getPrincipal()?.toString() && (
-                <div style={{ 
-                  background: "rgba(96, 165, 250, 0.1)", 
-                  border: "1px solid #60a5fa",
-                  padding: "6px 12px",
-                  borderRadius: "8px",
-                  fontSize: "0.85rem", 
-                  color: "#60a5fa",
-                  fontWeight: "600"
-                }}>
-                  🧪 Test Mode
-                </div>
-              )}
               <button 
                 onClick={() => handleOpenConfirmModal(loan)}
                 disabled={fundingLoan === loan.id}
@@ -480,7 +479,7 @@ export default function LoanRequests({ onLoanFunded }) {
                   }
                 }}
               >
-                {fundingLoan === loan.id ? "⏳ Funding..." : loan.borrower.toString() === getPrincipal()?.toString() ? "🚀 Fund My Loan (Test)" : "🚀 Fund Loan"}
+                {fundingLoan === loan.id ? "⏳ Funding..." : "🚀 Fund Loan"}
               </button>
             </div>
           </div>

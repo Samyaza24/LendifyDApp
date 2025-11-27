@@ -421,6 +421,46 @@ module {
       true
     };
 
+    // Update total repaid amount when repayment is confirmed
+    public func updateTotalRepaid(loanId: LoanId, additionalAmount: Nat) : Bool {
+      if (loanId >= loans.size()) { return false };
+      let currentLoan = loans.get(loanId);
+
+      let newTotalRepaid = currentLoan.totalRepaid + additionalAmount;
+
+      let updatedLoan : LoanRequest = {
+        id = currentLoan.id;
+        borrower = currentLoan.borrower;
+        targetLender = currentLoan.targetLender;
+        amount = currentLoan.amount;
+        interestRate = currentLoan.interestRate;
+        duration = currentLoan.duration;
+        purpose = currentLoan.purpose;
+        collateralType = currentLoan.collateralType;
+        collateralAmount = currentLoan.collateralAmount;
+        riskLevel = currentLoan.riskLevel;
+        status = currentLoan.status;
+        createdAt = currentLoan.createdAt;
+        fundedAt = currentLoan.fundedAt;
+        dueDate = currentLoan.dueDate;
+        lender = currentLoan.lender;
+        agreement = currentLoan.agreement;
+        borrowerProfile = currentLoan.borrowerProfile;
+        creditCheckRequired = currentLoan.creditCheckRequired;
+        minimumLenderRating = currentLoan.minimumLenderRating;
+        events = currentLoan.events;
+        signatures = currentLoan.signatures;
+        repayments = currentLoan.repayments;
+        repaymentLogs = currentLoan.repaymentLogs;
+        totalRepaid = newTotalRepaid;
+        isOverdue = currentLoan.isOverdue;
+        isDefaulted = currentLoan.isDefaulted;
+      };
+
+      loans.put(loanId, updatedLoan);
+      true
+    };
+
     // Get loan by ID
     public func getLoan(loanId: LoanId) : ?LoanRequest {
       if (loanId >= loans.size()) { return null };

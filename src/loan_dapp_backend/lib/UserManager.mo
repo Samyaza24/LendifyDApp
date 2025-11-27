@@ -2,6 +2,8 @@
 import Principal "mo:base/Principal";
 import Buffer "mo:base/Buffer";
 import Nat "mo:base/Nat";
+import Int "mo:base/Int";
+import Array "mo:base/Array";
 import Types "./Types";
 
 module {
@@ -353,6 +355,223 @@ module {
             totalBorrowed = user.totalBorrowed;
             totalLent = user.totalLent;
             activeLoans = user.activeLoans;
+            fullName = user.fullName;
+            phoneNumber = user.phoneNumber;
+            address = user.address;
+            employmentStatus = user.employmentStatus;
+            monthlyIncome = user.monthlyIncome;
+            bankAccount = user.bankAccount;
+            identityVerified = user.identityVerified;
+            allowPublicListing = user.allowPublicListing;
+            shareFinancialDetails = user.shareFinancialDetails;
+            borrowerStats = user.borrowerStats;
+            lenderStats = user.lenderStats;
+            badges = user.badges;
+            hasDefaulted = user.hasDefaulted;
+            defaultedLoans = user.defaultedLoans;
+          };
+          users.put(index, updatedUser);
+          return true;
+        };
+        index += 1;
+      };
+      false
+    };
+
+    // Increment defaulted loans counter
+    public func incrementDefaultedLoans(userId: Principal) : Bool {
+      var index = 0;
+      for (user in users.vals()) {
+        if (Principal.equal(user.id, userId)) {
+          let updatedUser : UserAccount = {
+            id = user.id;
+            name = user.name;
+            email = user.email;
+            createdAt = user.createdAt;
+            isVerified = user.isVerified;
+            creditScore = user.creditScore;
+            totalBorrowed = user.totalBorrowed;
+            totalLent = user.totalLent;
+            activeLoans = user.activeLoans;
+            fullName = user.fullName;
+            phoneNumber = user.phoneNumber;
+            address = user.address;
+            employmentStatus = user.employmentStatus;
+            monthlyIncome = user.monthlyIncome;
+            bankAccount = user.bankAccount;
+            identityVerified = user.identityVerified;
+            allowPublicListing = user.allowPublicListing;
+            shareFinancialDetails = user.shareFinancialDetails;
+            borrowerStats = user.borrowerStats;
+            lenderStats = user.lenderStats;
+            badges = user.badges;
+            hasDefaulted = true;
+            defaultedLoans = user.defaultedLoans;
+          };
+          users.put(index, updatedUser);
+          return true;
+        };
+        index += 1;
+      };
+      false
+    };
+
+    // Award badge to user
+    public func awardBadge(userId: Principal, badgeId: Text, badgeName: Text, description: Text, earnedAt: Timestamp) : Bool {
+      var index = 0;
+      for (user in users.vals()) {
+        if (Principal.equal(user.id, userId)) {
+          // Check if badge already exists
+          for (badge in user.badges.vals()) {
+            if (badge.id == badgeId) {
+              return false; // Badge already awarded
+            };
+          };
+
+          let newBadge : Types.Badge = {
+            id = badgeId;
+            name = badgeName;
+            description = description;
+            icon = "🏆"; // Default badge icon
+            earnedAt = earnedAt;
+          };
+
+          let updatedBadges = Array.append(user.badges, [newBadge]);
+
+          let updatedUser : UserAccount = {
+            id = user.id;
+            name = user.name;
+            email = user.email;
+            createdAt = user.createdAt;
+            isVerified = user.isVerified;
+            creditScore = user.creditScore;
+            totalBorrowed = user.totalBorrowed;
+            totalLent = user.totalLent;
+            activeLoans = user.activeLoans;
+            fullName = user.fullName;
+            phoneNumber = user.phoneNumber;
+            address = user.address;
+            employmentStatus = user.employmentStatus;
+            monthlyIncome = user.monthlyIncome;
+            bankAccount = user.bankAccount;
+            identityVerified = user.identityVerified;
+            allowPublicListing = user.allowPublicListing;
+            shareFinancialDetails = user.shareFinancialDetails;
+            borrowerStats = user.borrowerStats;
+            lenderStats = user.lenderStats;
+            badges = updatedBadges;
+            hasDefaulted = user.hasDefaulted;
+            defaultedLoans = user.defaultedLoans;
+          };
+          users.put(index, updatedUser);
+          return true;
+        };
+        index += 1;
+      };
+      false
+    };
+
+    // Update total borrowed amount
+    public func updateTotalBorrowed(userId: Principal, amount: Nat) : Bool {
+      var index = 0;
+      for (user in users.vals()) {
+        if (Principal.equal(user.id, userId)) {
+          let updatedUser : UserAccount = {
+            id = user.id;
+            name = user.name;
+            email = user.email;
+            createdAt = user.createdAt;
+            isVerified = user.isVerified;
+            creditScore = user.creditScore;
+            totalBorrowed = user.totalBorrowed + amount;
+            totalLent = user.totalLent;
+            activeLoans = user.activeLoans;
+            fullName = user.fullName;
+            phoneNumber = user.phoneNumber;
+            address = user.address;
+            employmentStatus = user.employmentStatus;
+            monthlyIncome = user.monthlyIncome;
+            bankAccount = user.bankAccount;
+            identityVerified = user.identityVerified;
+            allowPublicListing = user.allowPublicListing;
+            shareFinancialDetails = user.shareFinancialDetails;
+            borrowerStats = user.borrowerStats;
+            lenderStats = user.lenderStats;
+            badges = user.badges;
+            hasDefaulted = user.hasDefaulted;
+            defaultedLoans = user.defaultedLoans;
+          };
+          users.put(index, updatedUser);
+          return true;
+        };
+        index += 1;
+      };
+      false
+    };
+
+    // Update total lent amount
+    public func updateTotalLent(userId: Principal, amount: Nat) : Bool {
+      var index = 0;
+      for (user in users.vals()) {
+        if (Principal.equal(user.id, userId)) {
+          let updatedUser : UserAccount = {
+            id = user.id;
+            name = user.name;
+            email = user.email;
+            createdAt = user.createdAt;
+            isVerified = user.isVerified;
+            creditScore = user.creditScore;
+            totalBorrowed = user.totalBorrowed;
+            totalLent = user.totalLent + amount;
+            activeLoans = user.activeLoans;
+            fullName = user.fullName;
+            phoneNumber = user.phoneNumber;
+            address = user.address;
+            employmentStatus = user.employmentStatus;
+            monthlyIncome = user.monthlyIncome;
+            bankAccount = user.bankAccount;
+            identityVerified = user.identityVerified;
+            allowPublicListing = user.allowPublicListing;
+            shareFinancialDetails = user.shareFinancialDetails;
+            borrowerStats = user.borrowerStats;
+            lenderStats = user.lenderStats;
+            badges = user.badges;
+            hasDefaulted = user.hasDefaulted;
+            defaultedLoans = user.defaultedLoans;
+          };
+          users.put(index, updatedUser);
+          return true;
+        };
+        index += 1;
+      };
+      false
+    };
+
+    // Update active loans count
+    public func updateActiveLoans(userId: Principal, delta: Int) : Bool {
+      var index = 0;
+      for (user in users.vals()) {
+        if (Principal.equal(user.id, userId)) {
+          let newCount = if (delta < 0 and user.activeLoans == 0) {
+            0
+          } else if (delta < 0 and user.activeLoans >= Int.abs(delta)) {
+            Nat.sub(user.activeLoans, Int.abs(delta))
+          } else if (delta > 0) {
+            user.activeLoans + Int.abs(delta)
+          } else {
+            user.activeLoans
+          };
+
+          let updatedUser : UserAccount = {
+            id = user.id;
+            name = user.name;
+            email = user.email;
+            createdAt = user.createdAt;
+            isVerified = user.isVerified;
+            creditScore = user.creditScore;
+            totalBorrowed = user.totalBorrowed;
+            totalLent = user.totalLent;
+            activeLoans = newCount;
             fullName = user.fullName;
             phoneNumber = user.phoneNumber;
             address = user.address;

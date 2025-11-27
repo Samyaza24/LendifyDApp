@@ -26,11 +26,15 @@ function App() {
       const loans = await actor.listAllLoans();
       const myPrincipal = getPrincipal();
       
-      // Count new loan requests (pending loans where I'm not the borrower)
-      const newRequests = loans.filter(loan => 
-        loan.status === 'PENDING' && 
-        loan.borrower.toString() !== myPrincipal
-      ).length;
+      // Count new loan requests (pending loans targeted at ME)
+      const newRequests = loans.filter(loan => {
+        if (loan.status !== 'PENDING') return false;
+        // Check if targetLender matches my principal
+        if (loan.targetLender && loan.targetLender[0]) {
+          return loan.targetLender[0].toString() === myPrincipal;
+        }
+        return false;
+      }).length;
       
       // Count loans that need my signature (funded but not fully signed)
       const needsSignature = loans.filter(loan => {

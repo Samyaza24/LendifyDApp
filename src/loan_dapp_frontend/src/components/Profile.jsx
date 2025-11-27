@@ -310,7 +310,7 @@ export default function Profile({ refreshFlag }) {
         border: '2px solid #4a5568'
       }}>
         <h3 style={{ margin: '0 0 24px 0', color: 'white', fontSize: '1.3rem', fontWeight: '700' }}>
-          💰 Financial Information <span style={{ fontSize: '0.85rem', color: '#a0aec0', fontWeight: '400' }}>(For Borrowers)</span>
+          💰 Financial Information
         </h3>
 
         {/* Employment Status */}

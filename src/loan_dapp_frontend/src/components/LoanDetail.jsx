@@ -9,20 +9,17 @@ import RepaymentLogger from "./RepaymentLogger";
 
 export default function LoanDetail({ loanId, onAction, onBack }) {
   const [loan, setLoan] = useState(null);
-  const [repayAmount, setRepayAmount] = useState("");
   const [status, setStatus] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [isProcessingRepayment, setIsProcessingRepayment] = useState(false);
   const [showEventHistory, setShowEventHistory] = useState(false);
   const [expandedEventId, setExpandedEventId] = useState(null);
   const [toast, setToast] = useState(null);
   const [confirmModal, setConfirmModal] = useState(null);
   const [borrowerProfile, setBorrowerProfile] = useState(null);
-  const [confirmAmount, setConfirmAmount] = useState("");
-  const [isConfirmingPayment, setIsConfirmingPayment] = useState(false);
   const [repaymentLogs, setRepaymentLogs] = useState([]);
   const [loadingRepayments, setLoadingRepayments] = useState(false);
+  const [imageModal, setImageModal] = useState(null);
 
   async function loadRepaymentLogs() {
     if (!loanId) return;
@@ -32,7 +29,7 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
       const actor = getActor();
       if (!actor) return;
       
-      const logs = await actor.getLoanRepaymentLogs(loanId);
+      const logs = await actor.getLoanRepaymentLogs(BigInt(Number(loanId)));
       console.log('Repayment logs loaded:', logs);
       setRepaymentLogs(logs || []);
     } catch (err) {
@@ -163,108 +160,6 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
     } catch (err) {
       console.error("Error signing loan:", err);
       setToast({ type: "error", message: "Failed to sign loan" });
-    }
-  };
-
-  const handleRepayClick = () => {
-    if (!loan) return;
-    if (isProcessingRepayment) return;
-    
-    // Check if both parties have signed the loan
-    if (!loan.borrower_signed || !loan.lender_signed) {
-      setToast({ 
-        type: "error", 
-        message: "Both borrower and lender must sign the loan agreement before any repayments can be made." 
-      });
-      return;
-    }
-    
-    if (!repayAmount || repayAmount === "" || parseFloat(repayAmount) <= 0) {
-      setStatus("Please enter a valid repayment amount.");
-      setToast({ type: "error", message: "Please enter a valid payment amount" });
-      return;
-    }
-
-    const formattedAmount = parseFloat(repayAmount).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    setConfirmModal({
-      message: `Are you sure you want to log a repayment of ₱${formattedAmount}?`,
-      onConfirm: handleRepay,
-    });
-  };
-
-  const handleRepay = async () => {
-    setConfirmModal(null);
-    setIsProcessingRepayment(true);
-    setStatus("Processing repayment...");
-    
-    try {
-      const actor = getActor();
-      // Convert to cents (multiply by 100)
-      const amountInCents = Math.round(parseFloat(repayAmount) * 100);
-      const payload = JSON.stringify({ loanId, amount: amountInCents, by: getPrincipal(), ts: Date.now() });
-      const eventHash = await sha256Hex(payload);
-      
-      await actor.repayLoan(BigInt(Number(loanId)), BigInt(amountInCents), "repayment", eventHash);
-      const formattedAmount = parseFloat(repayAmount).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-      setStatus(`Repayment of ₱${formattedAmount} recorded successfully!`);
-      setToast({
-        message: `Repayment of ₱${formattedAmount} recorded successfully!`,
-        type: "success"
-      });
-      setRepayAmount("");
-      await load();
-      onAction && onAction();
-    } catch (err) {
-      setStatus("Error: " + String(err));
-      setToast({
-        message: "Failed to record repayment: " + String(err),
-        type: "error"
-      });
-    } finally {
-      setIsProcessingRepayment(false);
-    }
-  };
-
-  const handleConfirmPaymentClick = () => {
-    if (!confirmAmount || confirmAmount === "" || parseFloat(confirmAmount) <= 0) {
-      setToast({ type: "error", message: "Please enter a valid amount to confirm" });
-      return;
-    }
-
-    const formattedAmount = parseFloat(confirmAmount).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    setConfirmModal({
-      message: `Confirm that the borrower paid ₱${formattedAmount} to you face-to-face?`,
-      onConfirm: handleConfirmPayment,
-    });
-  };
-
-  const handleConfirmPayment = async () => {
-    setConfirmModal(null);
-    setIsConfirmingPayment(true);
-    
-    try {
-      const actor = getActor();
-      const amountInCents = Math.round(parseFloat(confirmAmount) * 100);
-      const payload = JSON.stringify({ loanId, amount: amountInCents, by: getPrincipal(), ts: Date.now() });
-      const eventHash = await sha256Hex(payload);
-      
-      await actor.confirmPayment(BigInt(Number(loanId)), BigInt(amountInCents), eventHash);
-      const formattedAmount = parseFloat(confirmAmount).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-      
-      setToast({
-        message: `✅ Payment of ₱${formattedAmount} confirmed! Borrower has been notified.`,
-        type: "success"
-      });
-      setConfirmAmount("");
-      await load();
-      onAction && onAction();
-    } catch (err) {
-      setToast({
-        message: "Failed to confirm payment: " + String(err),
-        type: "error"
-      });
-    } finally {
-      setIsConfirmingPayment(false);
     }
   };
 
@@ -1032,199 +927,14 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
         })()}
       </div>
 
-      {/* Repayment Input Section - Only visible to borrower */}
-      {isBorrower && (
-        <div style={{ 
-          padding: 24,
-          background: "linear-gradient(135deg, rgba(110, 231, 183, 0.15) 0%, rgba(16, 185, 129, 0.1) 100%)",
-          border: "2px solid #6ee7b7",
-          borderRadius: 12,
-          marginTop: 24
-        }}>
-          <h4 style={{ color: "#6ee7b7", marginTop: 0, marginBottom: 16, fontSize: '1.2rem', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span>💵</span> Make a Repayment
-          </h4>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center" }}>
-          <input 
-            className="input no-spinner" 
-            type="number"
-            placeholder="Enter payment amount" 
-            value={repayAmount} 
-            onChange={(e)=>{
-              const value = e.target.value;
-              // Only allow numbers and decimal point
-              if (value === '' || /^\d*\.?\d*$/.test(value)) {
-                setRepayAmount(value);
-              }
-            }}
-            onWheel={(e) => e.target.blur()}
-            style={{
-              border: "2px solid #4a5568",
-              borderRadius: "10px",
-              padding: "14px 16px",
-              fontSize: "1rem",
-              minWidth: "200px",
-              flex: "1 1 200px",
-              backgroundColor: "#1a202c",
-              color: "white",
-              outline: 'none'
-            }}
-            onFocus={(e) => e.target.style.borderColor = '#6ee7b7'}
-            onBlur={(e) => e.target.style.borderColor = '#4a5568'}
-          />
-          <button 
-            onClick={handleRepayClick} 
-            disabled={isProcessingRepayment || isLoanCompleted}
-            style={{ 
-              opacity: (isProcessingRepayment || isLoanCompleted) ? 0.6 : 1,
-              cursor: (isProcessingRepayment || isLoanCompleted) ? 'not-allowed' : 'pointer',
-              padding: "14px 24px",
-              borderRadius: '10px',
-              border: 'none',
-              background: (isProcessingRepayment || isLoanCompleted) ? '#4a5568' : 'linear-gradient(45deg, #6ee7b7, #10b981)',
-              color: (isProcessingRepayment || isLoanCompleted) ? '#a0aec0' : '#04201a',
-              fontSize: '1rem',
-              fontWeight: '700',
-              transition: 'all 0.2s',
-              boxShadow: (isProcessingRepayment || isLoanCompleted) ? 'none' : '0 4px 12px rgba(110, 231, 183, 0.3)'
-            }}
-            onMouseOver={(e) => {
-              if (!isProcessingRepayment) {
-                e.target.style.transform = 'translateY(-2px)';
-                e.target.style.boxShadow = '0 6px 16px rgba(110, 231, 183, 0.4)';
-              }
-            }}
-            onMouseOut={(e) => {
-              if (!isProcessingRepayment) {
-                e.target.style.transform = 'translateY(0)';
-                e.target.style.boxShadow = '0 4px 12px rgba(110, 231, 183, 0.3)';
-              }
-            }}
-          >
-            {isProcessingRepayment ? '⏳ Processing...' : isLoanCompleted ? '✓ Loan Completed' : '💸 Log Repayment'}
-          </button>
-        </div>
-        {repayAmount && (
-          <div style={{ 
-            marginTop: "12px", 
-            fontSize: "1.1rem", 
-            color: "#6ee7b7", 
-            fontWeight: "700",
-            padding: '12px',
-            background: 'rgba(110, 231, 183, 0.1)',
-            borderRadius: '8px',
-            border: '1px solid #6ee7b7'
-          }}>
-            {(() => {
-              const num = parseFloat(repayAmount);
-              return isNaN(num) ? "" : `Amount: ₱${num.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-            })()}
-          </div>
-        )}
-      </div>
-      )}
-
-      {/* Lender Payment Confirmation Section */}
-      {isLender && !isLoanCompleted && (
-        <div style={{ 
-          padding: 24,
-          background: "linear-gradient(135deg, rgba(96, 165, 250, 0.15) 0%, rgba(59, 130, 246, 0.1) 100%)",
-          border: "2px solid #60a5fa",
-          borderRadius: 12,
-          marginTop: 24
-        }}>
-          <h4 style={{ color: "#60a5fa", marginTop: 0, marginBottom: 12, fontSize: '1.2rem', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span>✅</span> Confirm Face-to-Face Payment
-          </h4>
-          <p style={{ color: '#a0aec0', fontSize: '0.9rem', marginBottom: 16, lineHeight: '1.5' }}>
-            If the borrower paid you in cash or through other means outside the app, confirm the payment amount here to update the loan records.
-          </p>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center" }}>
-            <input 
-              className="input no-spinner" 
-              type="number"
-              placeholder="Enter payment amount received" 
-              value={confirmAmount} 
-              onChange={(e)=>{
-                const value = e.target.value;
-                if (value === '' || /^\d*\.?\d*$/.test(value)) {
-                  setConfirmAmount(value);
-                }
-              }}
-              onWheel={(e) => e.target.blur()}
-              style={{
-                border: "2px solid #4a5568",
-                borderRadius: "10px",
-                padding: "14px 16px",
-                fontSize: "1rem",
-                minWidth: "200px",
-                flex: "1 1 200px",
-                backgroundColor: "#1a202c",
-                color: "white",
-                outline: 'none'
-              }}
-              onFocus={(e) => e.target.style.borderColor = '#60a5fa'}
-              onBlur={(e) => e.target.style.borderColor = '#4a5568'}
-            />
-            <button 
-              onClick={handleConfirmPaymentClick} 
-              disabled={isConfirmingPayment}
-              style={{ 
-                opacity: isConfirmingPayment ? 0.6 : 1,
-                cursor: isConfirmingPayment ? 'not-allowed' : 'pointer',
-                padding: "14px 24px",
-                borderRadius: '10px',
-                border: 'none',
-                background: isConfirmingPayment ? '#4a5568' : 'linear-gradient(45deg, #60a5fa, #3b82f6)',
-                color: isConfirmingPayment ? '#a0aec0' : '#ffffff',
-                fontSize: '1rem',
-                fontWeight: '700',
-                transition: 'all 0.2s',
-                boxShadow: isConfirmingPayment ? 'none' : '0 4px 12px rgba(96, 165, 250, 0.3)'
-              }}
-              onMouseOver={(e) => {
-                if (!isConfirmingPayment) {
-                  e.target.style.transform = 'translateY(-2px)';
-                  e.target.style.boxShadow = '0 6px 16px rgba(96, 165, 250, 0.4)';
-                }
-              }}
-              onMouseOut={(e) => {
-                if (!isConfirmingPayment) {
-                  e.target.style.transform = 'translateY(0)';
-                  e.target.style.boxShadow = '0 4px 12px rgba(96, 165, 250, 0.3)';
-                }
-              }}
-            >
-              {isConfirmingPayment ? '⏳ Processing...' : '✅ Confirm Payment Received'}
-            </button>
-          </div>
-          {confirmAmount && (
-            <div style={{ 
-              marginTop: "12px", 
-              fontSize: "1.1rem", 
-              color: "#60a5fa", 
-              fontWeight: "700",
-              padding: '12px',
-              background: 'rgba(96, 165, 250, 0.1)',
-              borderRadius: '8px',
-              border: '1px solid #60a5fa'
-            }}>
-              {(() => {
-                const num = parseFloat(confirmAmount);
-                return isNaN(num) ? "" : `Confirming: ₱${num.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-              })()}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* New Repayment Logging System - Borrower logs repayments */}
-      {isBorrower && loan.status === "active" && (
+      {/* Repayment Logging System - Borrower logs repayments with evidence */}
+      {isBorrower && (loan.status?.toUpperCase() === "ACTIVE" || loan.status?.toUpperCase() === "FUNDED") && (
         <RepaymentLogger 
-          loanId={loanId} 
+          loanId={loanId}
+          setToast={setToast}
           onRepaymentLogged={() => {
             loadRepaymentLogs();
-            load();
+            load(); // This will reload loan data and update payment summary bar
             if (onAction) onAction(); // Trigger profile refresh
           }}
         />
@@ -1300,21 +1010,57 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
                       <div style={{ color: 'white', fontWeight: '600' }}>{log.paymentMethod}</div>
                     </div>
 
-                    <div style={{ marginBottom: '12px' }}>
-                      <div style={{ fontSize: '0.8rem', color: '#a0aec0', marginBottom: '4px' }}>Evidence:</div>
-                      <a 
-                        href={log.evidenceUrl} 
-                        target="_blank" 
-                        rel="noopener noreferrer"
-                        style={{ 
-                          color: '#60a5fa', 
-                          textDecoration: 'underline',
-                          wordBreak: 'break-all'
-                        }}
-                      >
-                        {log.evidenceUrl}
-                      </a>
-                    </div>
+                    {log.evidenceUrl && log.evidenceUrl.length > 0 && (
+                      <div style={{ marginBottom: '12px' }}>
+                        <div style={{ fontSize: '0.8rem', color: '#a0aec0', marginBottom: '8px' }}>Payment Evidence:</div>
+                        <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
+                          <button
+                            onClick={() => setImageModal(log.evidenceUrl[0])}
+                            style={{
+                              padding: '12px 20px',
+                              borderRadius: '8px',
+                              border: '2px solid #60a5fa',
+                              background: 'rgba(96, 165, 250, 0.1)',
+                              color: '#60a5fa',
+                              fontSize: '0.95rem',
+                              fontWeight: '600',
+                              cursor: 'pointer',
+                              transition: 'all 0.2s',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '8px'
+                            }}
+                            onMouseOver={(e) => {
+                              e.target.style.background = 'rgba(96, 165, 250, 0.2)';
+                              e.target.style.transform = 'translateY(-2px)';
+                            }}
+                            onMouseOut={(e) => {
+                              e.target.style.background = 'rgba(96, 165, 250, 0.1)';
+                              e.target.style.transform = 'translateY(0)';
+                            }}
+                          >
+                            🖼️ View Evidence
+                          </button>
+                          <a 
+                            href={log.evidenceUrl[0]} 
+                            target="_blank" 
+                            rel="noopener noreferrer"
+                            style={{ 
+                              color: '#a0aec0', 
+                              fontSize: '0.85rem',
+                              textDecoration: 'none',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '4px'
+                            }}
+                            onMouseOver={(e) => e.target.style.color = '#60a5fa'}
+                            onMouseOut={(e) => e.target.style.color = '#a0aec0'}
+                          >
+                            🔗 Open in new tab
+                          </a>
+                        </div>
+                      </div>
+                    )}
 
                     {log.notes && (
                       <div style={{ marginBottom: '12px' }}>
@@ -1650,6 +1396,109 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
       {/* Smart Contract Status */}
       <SmartContractStatus loanId={loanId} loan={loan} />
     </div>
+
+    {/* Image Evidence Modal */}
+    {imageModal && (
+      <div 
+        style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          background: 'rgba(0, 0, 0, 0.9)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 10000,
+          padding: '20px'
+        }}
+        onClick={() => setImageModal(null)}
+      >
+        <div 
+          style={{
+            position: 'relative',
+            maxWidth: '90%',
+            maxHeight: '90%',
+            background: '#1a202c',
+            borderRadius: '16px',
+            padding: '20px',
+            boxShadow: '0 20px 60px rgba(0, 0, 0, 0.8)'
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            onClick={() => setImageModal(null)}
+            style={{
+              position: 'absolute',
+              top: '10px',
+              right: '10px',
+              width: '40px',
+              height: '40px',
+              borderRadius: '50%',
+              border: '2px solid #f87171',
+              background: 'rgba(248, 113, 113, 0.2)',
+              color: '#f87171',
+              fontSize: '24px',
+              fontWeight: 'bold',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              transition: 'all 0.2s',
+              zIndex: 10
+            }}
+            onMouseOver={(e) => {
+              e.target.style.background = 'rgba(248, 113, 113, 0.4)';
+              e.target.style.transform = 'rotate(90deg)';
+            }}
+            onMouseOut={(e) => {
+              e.target.style.background = 'rgba(248, 113, 113, 0.2)';
+              e.target.style.transform = 'rotate(0deg)';
+            }}
+          >
+            ×
+          </button>
+          <div style={{ marginBottom: '16px', color: '#6ee7b7', fontSize: '1.2rem', fontWeight: '700' }}>
+            Payment Evidence
+          </div>
+          <img 
+            src={imageModal} 
+            alt="Payment Evidence"
+            style={{
+              maxWidth: '100%',
+              maxHeight: 'calc(90vh - 120px)',
+              objectFit: 'contain',
+              borderRadius: '8px',
+              border: '2px solid #4a5568'
+            }}
+            onError={(e) => {
+              e.target.style.display = 'none';
+              e.target.nextSibling.style.display = 'block';
+            }}
+          />
+          <div 
+            style={{
+              display: 'none',
+              color: '#a0aec0',
+              fontSize: '1rem',
+              padding: '40px',
+              textAlign: 'center'
+            }}
+          >
+            Unable to load image. <br/>
+            <a 
+              href={imageModal} 
+              target="_blank" 
+              rel="noopener noreferrer"
+              style={{ color: '#60a5fa', textDecoration: 'underline', marginTop: '12px', display: 'inline-block' }}
+            >
+              Open link in new tab
+            </a>
+          </div>
+        </div>
+      </div>
+    )}
     </>
   );
 }

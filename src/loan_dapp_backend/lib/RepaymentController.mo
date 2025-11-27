@@ -216,6 +216,17 @@ module {
       total
     };
 
+    // Get count of confirmed repayments for a user
+    public func getUserConfirmedRepaymentCount(userId: Principal) : Nat {
+      var count: Nat = 0;
+      for ((_, log) in repaymentLogs.entries()) {
+        if (Principal.equal(log.submittedBy, userId) and log.status == Types.REPAYMENT_STATUS_CONFIRMED) {
+          count += 1;
+        };
+      };
+      count
+    };
+
     // Export data for stable storage
     public func exportLogs() : [(Text, RepaymentLog)] {
       Iter.toArray(repaymentLogs.entries())

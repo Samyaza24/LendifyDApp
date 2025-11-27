@@ -2,21 +2,25 @@
 import React, { useState, useEffect } from "react";
 import { getActor, getPrincipal } from "../services/actor";
 import { canonicalizeLoan, sha256Hex } from "../utils/hash";
+import { formatNumberWithCommas, removeCommas } from "../utils/formatters";
 import Toast from "./Toast";
 
 export default function CreateLoan({ onCreated }) {
   // Loan request state
   const [amount, setAmount] = useState("");
+  const [displayAmount, setDisplayAmount] = useState("");
   const [interestRate, setInterestRate] = useState("5.0");
   const [duration, setDuration] = useState("30");
   const [collateralType, setCollateralType] = useState("NONE");
   const [collateralAmount, setCollateralAmount] = useState("");
+  const [displayCollateralAmount, setDisplayCollateralAmount] = useState("");
   
   // Borrower information
   const [fullName, setFullName] = useState("");
   const [phoneNumber, setPhoneNumber] = useState("");
   const [employmentStatus, setEmploymentStatus] = useState("");
   const [monthlyIncome, setMonthlyIncome] = useState("");
+  const [displayMonthlyIncome, setDisplayMonthlyIncome] = useState("");
   const [bankAccount, setBankAccount] = useState("");
   const [identityVerified, setIdentityVerified] = useState(false);
   
@@ -62,7 +66,9 @@ export default function CreateLoan({ onCreated }) {
             setFullName(fullNameVal);
             setPhoneNumber(profile.phoneNumber && profile.phoneNumber.length > 0 ? profile.phoneNumber[0] : "");
             setEmploymentStatus(profile.employmentStatus && profile.employmentStatus.length > 0 ? profile.employmentStatus[0] : "");
-            setMonthlyIncome(profile.monthlyIncome && profile.monthlyIncome.length > 0 ? (Number(profile.monthlyIncome[0]) / 100).toString() : "");
+            const incomeValue = profile.monthlyIncome && profile.monthlyIncome.length > 0 ? (Number(profile.monthlyIncome[0]) / 100).toString() : "";
+            setMonthlyIncome(incomeValue);
+            setDisplayMonthlyIncome(incomeValue ? formatNumberWithCommas(incomeValue) : "");
             setBankAccount(profile.bankAccount && profile.bankAccount.length > 0 ? profile.bankAccount[0] : "");
             setIdentityVerified(profile.identityVerified || false);
           }
@@ -209,14 +215,17 @@ export default function CreateLoan({ onCreated }) {
       
       // Reset form
       setAmount("");
+      setDisplayAmount("");
       setInterestRate("5.0");
       setDuration("30");
       setCollateralType("NONE");
       setCollateralAmount("");
+      setDisplayCollateralAmount("");
       setFullName("");
       setPhoneNumber("");
       setEmploymentStatus("");
       setMonthlyIncome("");
+      setDisplayMonthlyIncome("");
       setBankAccount("");
       setIdentityVerified(false);
       setAgreementAccepted(false);
@@ -532,13 +541,15 @@ export default function CreateLoan({ onCreated }) {
           </label>
           <div>
             <input 
-              type="number"
-              placeholder="e.g., 25000" 
-              value={monthlyIncome}
+              type="text"
+              placeholder="e.g., 25,000.00" 
+              value={displayMonthlyIncome}
               onChange={(e) => {
                 const value = e.target.value;
-                if (value === '' || /^\d*\.?\d*$/.test(value)) {
-                  setMonthlyIncome(value);
+                const numericValue = removeCommas(value);
+                if (numericValue === '' || /^\d*\.?\d*$/.test(numericValue)) {
+                  setMonthlyIncome(numericValue);
+                  setDisplayMonthlyIncome(formatNumberWithCommas(value));
                 }
               }}
               style={{ 
@@ -551,7 +562,6 @@ export default function CreateLoan({ onCreated }) {
                 fontSize: '1rem',
                 outline: 'none'
               }}
-              onWheel={(e) => e.target.blur()}
               className="no-spinner"
             />
             {monthlyIncome && (
@@ -929,17 +939,17 @@ export default function CreateLoan({ onCreated }) {
             <label style={{ color: 'white', fontSize: '1rem', paddingTop: '14px' }}>Loan Amount (₱) *</label>
             <div>
               <input 
-                type="number"
-                placeholder="e.g., 50000" 
-                value={amount} 
+                type="text"
+                placeholder="e.g., 50,000.00" 
+                value={displayAmount} 
                 onChange={(e) => {
                   const value = e.target.value;
-                  if (value === '' || /^\d*\.?\d*$/.test(value)) {
-                    setAmount(value);
+                  const numericValue = removeCommas(value);
+                  if (numericValue === '' || /^\d*\.?\d*$/.test(numericValue)) {
+                    setAmount(numericValue);
+                    setDisplayAmount(formatNumberWithCommas(value));
                   }
                 }}
-                min="100"
-                step="50"
                 style={{ 
                   width: '100%',
                   padding: '14px 16px',
@@ -950,7 +960,6 @@ export default function CreateLoan({ onCreated }) {
                   fontSize: '1rem',
                   outline: 'none'
                 }}
-                onWheel={(e) => e.target.blur()}
                 className="no-spinner"
               />
               {amount && (
@@ -1084,16 +1093,17 @@ export default function CreateLoan({ onCreated }) {
               </label>
               <div>
                 <input 
-                  type="number"
-                  placeholder="e.g., 100000"
-                  value={collateralAmount}
+                  type="text"
+                  placeholder="e.g., 100,000.00"
+                  value={displayCollateralAmount}
                   onChange={(e) => {
                     const value = e.target.value;
-                    if (value === '' || /^\d*\.?\d*$/.test(value)) {
-                      setCollateralAmount(value);
+                    const numericValue = removeCommas(value);
+                    if (numericValue === '' || /^\d*\.?\d*$/.test(numericValue)) {
+                      setCollateralAmount(numericValue);
+                      setDisplayCollateralAmount(formatNumberWithCommas(value));
                     }
                   }}
-                  min="1000"
                   style={{ 
                     width: '100%',
                     padding: '14px 16px',
@@ -1104,7 +1114,6 @@ export default function CreateLoan({ onCreated }) {
                     fontSize: '1rem',
                     outline: 'none'
                   }}
-                  onWheel={(e) => e.target.blur()}
                   className="no-spinner"
                 />
                 {collateralAmount && (
