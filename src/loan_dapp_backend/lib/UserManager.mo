@@ -594,5 +594,43 @@ module {
       };
       false
     };
+
+    // Recompute borrower stats from provided loan snapshot
+    public func setBorrowerStats(userId: Principal, stats: Types.BorrowerStats) : Bool {
+      var index = 0;
+      for (user in users.vals()) {
+        if (Principal.equal(user.id, userId)) {
+          let updatedUser : UserAccount = {
+            id = user.id;
+            name = user.name;
+            email = user.email;
+            createdAt = user.createdAt;
+            isVerified = user.isVerified;
+            creditScore = user.creditScore;
+            totalBorrowed = user.totalBorrowed;
+            totalLent = user.totalLent;
+            activeLoans = user.activeLoans;
+            fullName = user.fullName;
+            phoneNumber = user.phoneNumber;
+            address = user.address;
+            employmentStatus = user.employmentStatus;
+            monthlyIncome = user.monthlyIncome;
+            bankAccount = user.bankAccount;
+            identityVerified = user.identityVerified;
+            allowPublicListing = user.allowPublicListing;
+            shareFinancialDetails = user.shareFinancialDetails;
+            borrowerStats = ?stats;
+            lenderStats = user.lenderStats;
+            badges = user.badges;
+            hasDefaulted = user.hasDefaulted;
+            defaultedLoans = user.defaultedLoans;
+          };
+          users.put(index, updatedUser);
+          return true;
+        };
+        index += 1;
+      };
+      false
+    };
   }
 }

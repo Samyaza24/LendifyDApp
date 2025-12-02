@@ -319,7 +319,7 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
                   fontWeight: '700',
                   letterSpacing: '0.5px'
                 }}>
-                  {isBorrower ? '🤝 YOUR LOAN REQUEST' : '💰 YOUR INVESTMENT'}
+                  {isBorrower ? ' YOUR LOAN REQUEST' : ' YOUR INVESTMENT'}
                 </div>
               </div>
 

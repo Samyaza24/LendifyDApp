@@ -30,7 +30,7 @@ function AuthScreen({ onLogin }) {
       <div className="auth-container">
         <div className="auth-header">
           <div className="logo-large" />
-          <h1>DeFi Loan Platform</h1>
+          <h1>Lendify</h1>
           <p className="auth-subtitle">Secure decentralized lending on Internet Computer</p>
         </div>
 
@@ -59,7 +59,7 @@ function AuthScreen({ onLogin }) {
                 </>
               ) : (
                 <>
-                  🔐 Sign in with Internet Identity
+                  Sign in with Internet Identity
                 </>
               )}
             </button>
@@ -90,5 +90,6 @@ function AuthScreen({ onLogin }) {
     </div>
   );
 }
+
 
 export default AuthScreen;

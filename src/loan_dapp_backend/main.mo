@@ -238,7 +238,71 @@ actor app {
   };
 
   public shared(msg) func signLoan(loanId: LoanId, sigText: Text, sigHash: Text) : async Bool {
-    loanManager.signLoan(loanId, msg.caller, sigText, sigHash, now())
+    // Capture status before signing
+    var prevStatus : Text = Types.STATUS_PENDING;
+    switch (loanManager.getLoan(loanId)) {
+      case (?loan) { prevStatus := loan.status };
+      case null {};
+    };
+
+    let didSign = loanManager.signLoan(loanId, msg.caller, sigText, sigHash, now());
+
+    // If the loan transitioned to ACTIVE, increment active loans for borrower and lender
+    if (didSign) {
+      switch (loanManager.getLoan(loanId)) {
+        case (?updated) {
+          if (updated.status == Types.STATUS_ACTIVE and prevStatus != Types.STATUS_ACTIVE) {
+            // Increment borrower's active loans
+            ignore userManager.updateActiveLoans(updated.borrower, 1);
+            // Increment lender's active loans if present
+            switch (updated.lender) {
+              case (?lnr) { ignore userManager.updateActiveLoans(lnr, 1) };
+              case null {};
+            };
+            // Recompute borrower stats after activation
+            let borrowerPrincipal = updated.borrower;
+            let loanIds = loanManager.listLoansFor(borrowerPrincipal);
+            var activeCount : Nat = 0;
+            var completedCount : Nat = 0;
+            var defaultedCount : Nat = 0;
+            var totalAmountBorrowed : Nat = 0;
+            var totalLoansReceived : Nat = 0;
+            var lastBorrowedAt : ?Timestamp = null;
+            for (lid in loanIds.vals()) {
+              switch (loanManager.getLoan(lid)) {
+                case (?l) {
+                  if (Principal.equal(l.borrower, borrowerPrincipal)) {
+                    totalLoansReceived += 1;
+                    totalAmountBorrowed += l.amount;
+                    if (l.status == Types.STATUS_ACTIVE or l.status == Types.STATUS_FUNDED) { activeCount += 1 };
+                    if (l.status == Types.STATUS_COMPLETED) { completedCount += 1 };
+                    if (l.status == Types.STATUS_DEFAULTED) { defaultedCount += 1 };
+                    let ts = l.createdAt;
+                    switch (lastBorrowedAt) { case (?prev) { if (ts > prev) { lastBorrowedAt := ?ts } }; case null { lastBorrowedAt := ?ts } };
+                  };
+                };
+                case null {};
+              };
+            };
+            ignore userManager.setBorrowerStats(borrowerPrincipal, {
+              totalLoansReceived = totalLoansReceived;
+              totalAmountBorrowed = totalAmountBorrowed;
+              activeLoans = activeCount;
+              completedLoans = completedCount;
+              defaultedLoans = defaultedCount;
+              onTimePaymentRatio = 0;
+              latePayments = 0;
+              disputes = 0;
+              averageRepaymentTime = 0;
+              lastBorrowedAt = lastBorrowedAt;
+            });
+          };
+        };
+        case null {};
+      };
+    };
+
+    didSign
   };
 
   public shared(msg) func repayLoan(loanId: LoanId, amount: Nat, note: Text, eventHash: Text) : async Bool {
@@ -411,10 +475,113 @@ actor app {
                   // Create event history entry for the confirmed repayment
                   let timestamp = now();
                   let eventHash = "repayment-confirmed:" # repaymentId # ":" # Nat.toText(log.amount) # ":" # Int.toText(timestamp);
-                  ignore loanManager.addRepayment(log.loanId, msg.caller, log.amount, "Confirmed by lender: " # notes, eventHash, timestamp);
+                  ignore loanManager.addEvent(
+                    log.loanId,
+                    msg.caller,
+                    Types.EVENT_REPAYMENT_CONFIRMED,
+                    "Repayment confirmed: id=" # repaymentId # ", amount=" # Nat.toText(log.amount) # (if (notes == "") { "" } else { ", notes=" # notes }),
+                    eventHash,
+                    timestamp
+                  );
                   
                   // Update loan's total repaid amount
                   ignore loanManager.updateTotalRepaid(log.loanId, log.amount);
+
+                  // If fully repaid, mark the loan as COMPLETED
+                  switch (loanManager.getLoan(log.loanId)) {
+                    case (?updatedLoan) {
+                      // Compute total owed (principal + term interest) using rounded daily simple interest
+                      // interest = amount * rateBP * durationDays / (365 * 10000)
+                      let amountNat : Nat = updatedLoan.amount;
+                      let rateBP : Nat = updatedLoan.interestRate;
+                      let durationDaysNat : Nat = Int.abs(updatedLoan.duration);
+                      let denomNat : Nat = 365 * 10000;
+                      let interestNumeratorNat : Nat = amountNat * rateBP * durationDaysNat;
+                      let interestRoundedNat : Nat = (interestNumeratorNat + (denomNat / 2)) / denomNat; // round to nearest
+                      let totalOwed : Nat = amountNat + interestRoundedNat;
+
+                      // Confirmed total including this repayment
+                      let confirmedTotal : Nat = repaymentController.getConfirmedTotal(updatedLoan.id);
+
+                      if (confirmedTotal >= totalOwed and (updatedLoan.status == Types.STATUS_ACTIVE or updatedLoan.status == Types.STATUS_FUNDED)) {
+                        ignore loanManager.updateLoanStatus(updatedLoan.id, Types.STATUS_COMPLETED);
+                        // Decrement active loan counters for both parties
+                        ignore userManager.updateActiveLoans(updatedLoan.borrower, -1);
+                        switch (updatedLoan.lender) {
+                          case (?lnr2) { ignore userManager.updateActiveLoans(lnr2, -1) };
+                          case null {};
+                        };
+                        // Recompute borrower stats after completion
+                        let borrowerPrincipal2 = updatedLoan.borrower;
+                        let loanIds2 = loanManager.listLoansFor(borrowerPrincipal2);
+                        var activeCount2 : Nat = 0;
+                        var completedCount2 : Nat = 0;
+                        var defaultedCount2 : Nat = 0;
+                        var totalAmountBorrowed2 : Nat = 0;
+                        var totalLoansReceived2 : Nat = 0;
+                        var lastBorrowedAt2 : ?Timestamp = null;
+                        for (lid2 in loanIds2.vals()) {
+                          switch (loanManager.getLoan(lid2)) {
+                            case (?l2) {
+                              if (Principal.equal(l2.borrower, borrowerPrincipal2)) {
+                                totalLoansReceived2 += 1;
+                                totalAmountBorrowed2 += l2.amount;
+                                if (l2.status == Types.STATUS_ACTIVE or l2.status == Types.STATUS_FUNDED) { activeCount2 += 1 };
+                                if (l2.status == Types.STATUS_COMPLETED) { completedCount2 += 1 };
+                                if (l2.status == Types.STATUS_DEFAULTED) { defaultedCount2 += 1 };
+                                let ts2 = l2.createdAt;
+                                switch (lastBorrowedAt2) { case (?prev2) { if (ts2 > prev2) { lastBorrowedAt2 := ?ts2 } }; case null { lastBorrowedAt2 := ?ts2 } };
+                              };
+                            };
+                            case null {};
+                          };
+                        };
+                        ignore userManager.setBorrowerStats(borrowerPrincipal2, {
+                          totalLoansReceived = totalLoansReceived2;
+                          totalAmountBorrowed = totalAmountBorrowed2;
+                          activeLoans = activeCount2;
+                          completedLoans = completedCount2;
+                          defaultedLoans = defaultedCount2;
+                          onTimePaymentRatio = 0;
+                          latePayments = 0;
+                          disputes = 0;
+                          averageRepaymentTime = 0;
+                          lastBorrowedAt = lastBorrowedAt2;
+                        });
+                        // Optional: award borrower completion bonus
+                        ignore userManager.addLoanCompletionBonus(updatedLoan.borrower);
+                        // Optional: notify both parties
+                        ignore notificationController.createNotification(
+                          updatedLoan.borrower,
+                          Types.NOTIF_CATEGORY_BORROWER,
+                          "loan_completed",
+                          "Loan Completed",
+                          "Your loan has been fully repaid and marked as completed.",
+                          ?updatedLoan.id,
+                          null,
+                          null,
+                          now()
+                        );
+                        switch (updatedLoan.lender) {
+                          case (?lnr) {
+                            ignore notificationController.createNotification(
+                              lnr,
+                              Types.NOTIF_CATEGORY_LENDER,
+                              "investment_completed",
+                              "Investment Completed",
+                              "This loan has been fully repaid and marked as completed.",
+                              ?updatedLoan.id,
+                              null,
+                              null,
+                              now()
+                            );
+                          };
+                          case null {};
+                        };
+                      };
+                    };
+                    case null {};
+                  };
                   
                   // Update user statistics - both borrower and lender
                   ignore userManager.updateTotalBorrowed(loan.borrower, log.amount);
@@ -462,6 +629,17 @@ actor app {
                 let success = repaymentController.rejectRepayment(repaymentId, msg.caller, reason, now());
                 
                 if (success) {
+                  // Record event for rejection
+                  let timestamp = now();
+                  let eventHash = "repayment-rejected:" # repaymentId # ":" # Int.toText(timestamp);
+                  ignore loanManager.addEvent(
+                    log.loanId,
+                    msg.caller,
+                    Types.EVENT_REPAYMENT_REJECTED,
+                    "Repayment rejected: id=" # repaymentId # (if (reason == "") { "" } else { ", reason=" # reason }),
+                    eventHash,
+                    timestamp
+                  );
                   // Notify borrower
                   ignore notificationController.createNotification(
                     log.submittedBy,
@@ -510,6 +688,17 @@ actor app {
                 let success = repaymentController.disputeRepayment(repaymentId, reason, now());
                 
                 if (success) {
+                  // Record event for dispute
+                  let timestamp = now();
+                  let eventHash = "repayment-disputed:" # repaymentId # ":" # Int.toText(timestamp);
+                  ignore loanManager.addEvent(
+                    log.loanId,
+                    msg.caller,
+                    Types.EVENT_REPAYMENT_DISPUTED,
+                    "Repayment disputed: id=" # repaymentId # (if (reason == "") { "" } else { ", reason=" # reason }),
+                    eventHash,
+                    timestamp
+                  );
                   // Notify borrower
                   ignore notificationController.createNotification(
                     log.submittedBy,
@@ -633,6 +822,46 @@ actor app {
             let success = loanManager.updateLoanStatus(loanId, Types.STATUS_DEFAULTED);
             
             if (success) {
+              // Decrement active loans since loan is no longer active
+              ignore userManager.updateActiveLoans(loan.borrower, -1);
+              ignore userManager.updateActiveLoans(lender, -1);
+              // Recompute borrower stats after default
+              let borrowerPrincipal3 = loan.borrower;
+              let loanIds3 = loanManager.listLoansFor(borrowerPrincipal3);
+              var activeCount3 : Nat = 0;
+              var completedCount3 : Nat = 0;
+              var defaultedCount3 : Nat = 0;
+              var totalAmountBorrowed3 : Nat = 0;
+              var totalLoansReceived3 : Nat = 0;
+              var lastBorrowedAt3 : ?Timestamp = null;
+              for (lid3 in loanIds3.vals()) {
+                switch (loanManager.getLoan(lid3)) {
+                  case (?l3) {
+                    if (Principal.equal(l3.borrower, borrowerPrincipal3)) {
+                      totalLoansReceived3 += 1;
+                      totalAmountBorrowed3 += l3.amount;
+                      if (l3.status == Types.STATUS_ACTIVE or l3.status == Types.STATUS_FUNDED) { activeCount3 += 1 };
+                      if (l3.status == Types.STATUS_COMPLETED) { completedCount3 += 1 };
+                      if (l3.status == Types.STATUS_DEFAULTED) { defaultedCount3 += 1 };
+                      let ts3 = l3.createdAt;
+                      switch (lastBorrowedAt3) { case (?prev3) { if (ts3 > prev3) { lastBorrowedAt3 := ?ts3 } }; case null { lastBorrowedAt3 := ?ts3 } };
+                    };
+                  };
+                  case null {};
+                };
+              };
+              ignore userManager.setBorrowerStats(borrowerPrincipal3, {
+                totalLoansReceived = totalLoansReceived3;
+                totalAmountBorrowed = totalAmountBorrowed3;
+                activeLoans = activeCount3;
+                completedLoans = completedCount3;
+                defaultedLoans = defaultedCount3;
+                onTimePaymentRatio = 0;
+                latePayments = 0;
+                disputes = 0;
+                averageRepaymentTime = 0;
+                lastBorrowedAt = lastBorrowedAt3;
+              });
               // Apply severe credit score penalty to borrower
               switch (userManager.getAccount(loan.borrower)) {
                 case (?borrowerAccount) {

@@ -182,7 +182,7 @@ module {
         userId,
         Types.NOTIF_CATEGORY_BORROWER,
         Types.NOTIF_LOAN_FUNDED,
-        "🎉 Loan Funded!",
+        "Loan Funded!",
         "Your loan request for " # Nat.toText(amount) # " has been funded!",
         ?loanId,
         null,

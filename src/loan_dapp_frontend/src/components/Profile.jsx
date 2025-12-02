@@ -2,18 +2,20 @@
 import React, { useEffect, useState } from "react";
 import { getActor, getPrincipal } from "../services/actor";
 import Toast from "./Toast";
+import { formatNumberWithCommas, removeCommas } from "../utils/formatters";
 
 export default function Profile({ refreshFlag }) {
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
   const [isEditing, setIsEditing] = useState(false);
   const [toast, setToast] = useState(null);
-  
+
   // Form fields
   const [fullName, setFullName] = useState("");
   const [phoneNumber, setPhoneNumber] = useState("");
   const [employmentStatus, setEmploymentStatus] = useState("");
   const [monthlyIncome, setMonthlyIncome] = useState("");
+  const [displayMonthlyIncome, setDisplayMonthlyIncome] = useState("");
   const [bankAccount, setBankAccount] = useState("");
   const [identityVerified, setIdentityVerified] = useState(false);
 
@@ -25,11 +27,11 @@ export default function Profile({ refreshFlag }) {
       const { Principal } = await import("@dfinity/principal");
       const principalObj = Principal.fromText(principal);
       const result = await actor.getAccount(principalObj);
-      
+
       if (result && result.length > 0) {
         const prof = result[0];
         setProfile(prof);
-        
+
         // Populate form fields - handle optional fields correctly (they come as [value] arrays from Motoko optionals)
         // All optional fields need to be checked if they're arrays
         const fullNameVal = (prof.fullName && Array.isArray(prof.fullName) && prof.fullName.length > 0) ? prof.fullName[0] : (prof.fullName || "");
@@ -37,14 +39,16 @@ export default function Profile({ refreshFlag }) {
         const employmentVal = (prof.employmentStatus && prof.employmentStatus.length > 0) ? prof.employmentStatus[0] : "";
         const incomeVal = (prof.monthlyIncome && prof.monthlyIncome.length > 0) ? prof.monthlyIncome[0] : 0;
         const bankVal = (prof.bankAccount && prof.bankAccount.length > 0) ? prof.bankAccount[0] : "";
-        
+
         setFullName(fullNameVal || "");
         setPhoneNumber(phoneVal || "");
         setEmploymentStatus(employmentVal || "");
-        setMonthlyIncome(incomeVal ? (Number(incomeVal) / 100).toString() : "");
+        const incomeNumberStr = incomeVal ? (Number(incomeVal) / 100).toString() : "";
+        setMonthlyIncome(incomeNumberStr);
+        setDisplayMonthlyIncome(incomeNumberStr ? formatNumberWithCommas(incomeNumberStr) : "");
         setBankAccount(bankVal || "");
         setIdentityVerified(prof.identityVerified || false);
-        
+
         console.log("Profile loaded:", { fullName: fullNameVal, phone: phoneVal, employment: employmentVal, income: incomeVal, bank: bankVal });
       }
     } catch (err) {
@@ -62,11 +66,12 @@ export default function Profile({ refreshFlag }) {
   const handleSave = async () => {
     // Validation - handle fullName whether it's string or array
     const nameValue = typeof fullName === 'string' ? fullName : (Array.isArray(fullName) && fullName.length > 0 ? fullName[0] : "");
-    if (!nameValue || !nameValue.trim()) {
+    const fullNameLocked = !!(nameValue && nameValue.trim());
+    if (!fullNameLocked && (!nameValue || !nameValue.trim())) {
       setToast({ message: "Full name is required", type: "error" });
       return;
     }
-    
+
     if (phoneNumber && phoneNumber.length !== 11) {
       setToast({ message: "Phone number must be 11 digits", type: "error" });
       return;
@@ -74,11 +79,11 @@ export default function Profile({ refreshFlag }) {
 
     try {
       const actor = getActor();
-      const monthlyIncomeInCents = monthlyIncome ? Math.round(parseFloat(monthlyIncome) * 100) : 0;
-      
+      const monthlyIncomeInCents = monthlyIncome ? Math.round(parseFloat(removeCommas(monthlyIncome)) * 100) : 0;
+
       // Extract string value from fullName (could be string or array)
       const nameValue = typeof fullName === 'string' ? fullName : (Array.isArray(fullName) && fullName.length > 0 ? fullName[0] : "");
-      
+
       console.log("Saving profile with values:", {
         fullName: nameValue,
         phoneNumber: phoneNumber || "",
@@ -87,16 +92,20 @@ export default function Profile({ refreshFlag }) {
         bankAccount: bankAccount || "",
         identityVerified
       });
-      
+
+      const maskedBank = bankAccount && bankAccount.trim().length > 0
+        ? `****${bankAccount.trim().slice(-4)}`
+        : "";
+
       await actor.updateBorrowerProfile(
         nameValue,
         phoneNumber || "",
         employmentStatus || "",
         BigInt(monthlyIncomeInCents),
-        bankAccount || "",
+        maskedBank,
         identityVerified
       );
-      
+
       console.log("Profile save successful!");
       setToast({ message: "Profile updated successfully!", type: "success" });
       setIsEditing(false);
@@ -134,14 +143,13 @@ export default function Profile({ refreshFlag }) {
       )}
 
       {/* Header */}
-      <div style={{ 
-        display: 'flex', 
-        justifyContent: 'space-between', 
-        alignItems: 'center', 
-        marginBottom: '24px' 
+      <div style={{
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        marginBottom: '24px'
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <div style={{ fontSize: '2.5rem' }}>👤</div>
           <h2 style={{ margin: 0, color: 'white', fontSize: '2rem', fontWeight: '700' }}>My Profile</h2>
         </div>
         {!isEditing ? (
@@ -168,7 +176,7 @@ export default function Profile({ refreshFlag }) {
               e.target.style.boxShadow = '0 4px 12px rgba(110, 231, 183, 0.3)';
             }}
           >
-            ✏️ Edit Profile
+            Edit Profile
           </button>
         ) : (
           <div style={{ display: 'flex', gap: '12px' }}>
@@ -206,7 +214,7 @@ export default function Profile({ refreshFlag }) {
                 boxShadow: '0 4px 12px rgba(110, 231, 183, 0.3)'
               }}
             >
-              💾 Save Changes
+              Save Changes
             </button>
           </div>
         )}
@@ -221,7 +229,7 @@ export default function Profile({ refreshFlag }) {
         border: '2px solid #4a5568'
       }}>
         <h3 style={{ margin: '0 0 24px 0', color: 'white', fontSize: '1.3rem', fontWeight: '700' }}>
-          📋 Personal Information
+          Personal Information
         </h3>
 
         {/* Full Name */}
@@ -230,26 +238,39 @@ export default function Profile({ refreshFlag }) {
             Full Name *
           </label>
           {isEditing ? (
-            <input
-              type="text"
-              value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
-              placeholder="Juan Dela Cruz"
-              style={{
-                width: '100%',
+            fullName && fullName.trim().length > 0 ? (
+              <div style={{
                 padding: '14px 16px',
+                background: 'rgba(255,255,255,0.05)',
                 borderRadius: '12px',
-                border: 'none',
-                background: '#e2e8f0',
-                color: '#2d3748',
-                fontSize: '1rem',
-                outline: 'none'
-              }}
-            />
+                color: 'white',
+                fontSize: '1rem'
+              }}>
+                {fullName}
+                <span style={{ marginLeft: 8, color: '#a0aec0', fontSize: '0.85rem' }}>(locked)</span>
+              </div>
+            ) : (
+              <input
+                type="text"
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                placeholder="Juan Dela Cruz"
+                style={{
+                  width: '100%',
+                  padding: '14px 16px',
+                  borderRadius: '12px',
+                  border: 'none',
+                  background: '#e2e8f0',
+                  color: '#2d3748',
+                  fontSize: '1rem',
+                  outline: 'none'
+                }}
+              />
+            )
           ) : (
-            <div style={{ 
-              padding: '14px 16px', 
-              background: 'rgba(255,255,255,0.05)', 
+            <div style={{
+              padding: '14px 16px',
+              background: 'rgba(255,255,255,0.05)',
               borderRadius: '12px',
               color: 'white',
               fontSize: '1rem'
@@ -288,9 +309,9 @@ export default function Profile({ refreshFlag }) {
               }}
             />
           ) : (
-            <div style={{ 
-              padding: '14px 16px', 
-              background: 'rgba(255,255,255,0.05)', 
+            <div style={{
+              padding: '14px 16px',
+              background: 'rgba(255,255,255,0.05)',
               borderRadius: '12px',
               color: 'white',
               fontSize: '1rem'
@@ -310,7 +331,7 @@ export default function Profile({ refreshFlag }) {
         border: '2px solid #4a5568'
       }}>
         <h3 style={{ margin: '0 0 24px 0', color: 'white', fontSize: '1.3rem', fontWeight: '700' }}>
-          💰 Financial Information
+          Financial Information
         </h3>
 
         {/* Employment Status */}
@@ -342,9 +363,9 @@ export default function Profile({ refreshFlag }) {
               <option value="Unemployed">Unemployed</option>
             </select>
           ) : (
-            <div style={{ 
-              padding: '14px 16px', 
-              background: 'rgba(255,255,255,0.05)', 
+            <div style={{
+              padding: '14px 16px',
+              background: 'rgba(255,255,255,0.05)',
               borderRadius: '12px',
               color: 'white',
               fontSize: '1rem'
@@ -361,10 +382,14 @@ export default function Profile({ refreshFlag }) {
           </label>
           {isEditing ? (
             <input
-              type="number"
-              value={monthlyIncome}
-              onChange={(e) => setMonthlyIncome(e.target.value)}
-              placeholder="25000"
+              type="text"
+              value={displayMonthlyIncome}
+              onChange={(e) => {
+                const formatted = formatNumberWithCommas(e.target.value);
+                setDisplayMonthlyIncome(formatted);
+                setMonthlyIncome(removeCommas(formatted));
+              }}
+              placeholder="25,000"
               style={{
                 width: '100%',
                 padding: '14px 16px',
@@ -377,9 +402,9 @@ export default function Profile({ refreshFlag }) {
               }}
             />
           ) : (
-            <div style={{ 
-              padding: '14px 16px', 
-              background: 'rgba(255,255,255,0.05)', 
+            <div style={{
+              padding: '14px 16px',
+              background: 'rgba(255,255,255,0.05)',
               borderRadius: '12px',
               color: 'white',
               fontSize: '1rem'
@@ -412,15 +437,15 @@ export default function Profile({ refreshFlag }) {
               }}
             />
           ) : (
-            <div style={{ 
-              padding: '14px 16px', 
-              background: 'rgba(255,255,255,0.05)', 
+            <div style={{
+              padding: '14px 16px',
+              background: 'rgba(255,255,255,0.05)',
               borderRadius: '12px',
               color: 'white',
               fontSize: '1rem',
               fontFamily: 'monospace'
             }}>
-              {bankAccount || "Not set"}
+              {bankAccount ? `****${bankAccount.slice(-4)}` : "Not set"}
             </div>
           )}
         </div>
@@ -433,9 +458,9 @@ export default function Profile({ refreshFlag }) {
               checked={identityVerified}
               onChange={(e) => isEditing && setIdentityVerified(e.target.checked)}
               disabled={!isEditing}
-              style={{ 
-                width: '20px', 
-                height: '20px', 
+              style={{
+                width: '20px',
+                height: '20px',
                 cursor: isEditing ? 'pointer' : 'not-allowed',
                 accentColor: '#6ee7b7'
               }}
@@ -508,7 +533,7 @@ export default function Profile({ refreshFlag }) {
             }}>
               <div style={{ fontSize: '0.85rem', color: '#a0aec0', marginBottom: '8px' }}>📊 ACTIVE LOANS</div>
               <div style={{ fontSize: '2rem', fontWeight: 'bold', color: 'white' }}>
-                {Number(profile.activeLoans)}
+                {Number((profile.borrowerStats && profile.borrowerStats[0] && profile.borrowerStats[0].activeLoans) ?? profile.activeLoans)}
               </div>
             </div>
           </div>
@@ -530,7 +555,7 @@ export default function Profile({ refreshFlag }) {
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: '16px' }}>
             {profile.badges.map((badge, index) => (
-              <div 
+              <div
                 key={badge.id || index}
                 style={{
                   background: 'rgba(251, 191, 36, 0.1)',

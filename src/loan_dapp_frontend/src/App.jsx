@@ -7,6 +7,7 @@ import LoanList from "./components/LoanList";
 import LoanDetail from "./components/LoanDetail";
 import LoanRequests from "./components/LoanRequests";
 import Profile from "./components/Profile";
+import Toast from "./components/Toast";
 
 function App() {
   const [authReady, setAuthReady] = useState(false);
@@ -16,48 +17,52 @@ function App() {
   const [currentTab, setCurrentTab] = useState("borrow"); // "borrow", "lend", "myloans", "profile"
   const [newRequestsCount, setNewRequestsCount] = useState(0);
   const [needsSignatureCount, setNeedsSignatureCount] = useState(0);
+  const [toast, setToast] = useState(null);
 
   // Load notification counts
   const loadNotificationCounts = async () => {
     const actor = getActor();
     if (!actor) return;
-    
+
     try {
       const loans = await actor.listAllLoans();
       const myPrincipal = getPrincipal();
-      
+
       // Count new loan requests (pending loans targeted at ME)
       const newRequests = loans.filter(loan => {
         if (loan.status !== 'PENDING') return false;
-        // Check if targetLender matches my principal
-        if (loan.targetLender && loan.targetLender[0]) {
-          return loan.targetLender[0].toString() === myPrincipal;
-        }
-        return false;
+        // Check if targetLender matches my principal (Principal, not Opt)
+        const target = (loan.targetLender && typeof loan.targetLender.toString === 'function')
+          ? loan.targetLender.toString()
+          : null;
+        if (!target) return false;
+        // Do not count requests I created as borrower
+        if (loan.borrower && typeof loan.borrower.toString === 'function' && loan.borrower.toString() === myPrincipal) return false;
+        return target === myPrincipal;
       }).length;
-      
+
       // Count loans that need my signature (funded but not fully signed)
       const needsSignature = loans.filter(loan => {
         if (loan.status !== 'FUNDED') return false;
-        
+
         const myPrincipalStr = myPrincipal;
         const isBorrower = loan.borrower.toString() === myPrincipalStr;
         const isLender = loan.lender && loan.lender[0] && loan.lender[0].toString() === myPrincipalStr;
-        
+
         // Check if borrower or lender hasn't signed yet
-        const borrowerSigned = loan.signatures && loan.signatures.some(sig => 
+        const borrowerSigned = loan.signatures && loan.signatures.some(sig =>
           sig.signer.toString() === loan.borrower.toString()
         );
-        const lenderSigned = loan.lender && loan.lender[0] && loan.signatures && loan.signatures.some(sig => 
+        const lenderSigned = loan.lender && loan.lender[0] && loan.signatures && loan.signatures.some(sig =>
           sig.signer.toString() === loan.lender[0].toString()
         );
-        
+
         if (isBorrower && !borrowerSigned) return true;
         if (isLender && !lenderSigned) return true;
-        
+
         return false;
       }).length;
-      
+
       setNewRequestsCount(newRequests);
       setNeedsSignatureCount(needsSignature);
     } catch (error) {
@@ -67,8 +72,8 @@ function App() {
 
   useEffect(() => {
     (async () => {
-  // Try to init actor based on environment
-  const res = await initActor();
+      // Try to init actor based on environment
+      const res = await initActor();
       if (res.authenticated) {
         setAuthReady(true);
         setPrincipal(res.principal || getPrincipal());
@@ -89,14 +94,14 @@ function App() {
           setRouteLoanId(null);
         }
       };
-      
+
       // Listen for custom navigation event
       const onSwitchToMyLoans = (event) => {
         console.log('switchToMyLoans event received:', event.detail);
         setCurrentTab("myloans");
         setRouteLoanId(event.detail.loanId);
       };
-      
+
       window.addEventListener("hashchange", onHash);
       window.addEventListener("switchToMyLoans", onSwitchToMyLoans);
       onHash();
@@ -118,7 +123,11 @@ function App() {
 
   const onCreated = () => setRefreshFlag(f => f + 1);
   const onAction = () => setRefreshFlag(f => f + 1);
-  const onLoanFunded = () => setRefreshFlag(f => f + 1);
+  const onLoanFunded = () => {
+    setRefreshFlag(f => f + 1);
+    setToast({ type: 'success', message: '🎉 Loan funded! Both parties must sign to activate.' });
+    setTimeout(() => setToast(null), 6000);
+  };
 
   // Show auth screen when not authenticated
   if (!authReady) {
@@ -131,19 +140,26 @@ function App() {
   // Main app when authenticated
   return (
     <div className="container">
+      {toast && (
+        <Toast
+          message={toast.message}
+          type={toast.type}
+          onClose={() => setToast(null)}
+        />
+      )}
       <div className="header">
         <div className="brand">
           <div className="logo" />
           <div>
-            <div className="title">DeFi Loan Platform</div>
+            <div className="title">Lendify</div>
             <div className="small">Decentralized lending on Internet Computer</div>
           </div>
         </div>
 
         <div className="controls">
           <div className="small" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            Signed-in: <code style={{color:"#9be7d9"}}>{principal?.slice(0, 15)}...</code>
-            <button 
+            Signed-in: <code style={{ color: "#9be7d9" }}>{principal?.slice(0, 15)}...</code>
+            <button
               onClick={() => {
                 navigator.clipboard.writeText(principal);
                 // Show temporary notification
@@ -180,20 +196,20 @@ function App() {
       </div>
 
       {/* Navigation Tabs */}
-      <div style={{ 
-        display: "flex", 
-        gap: 8, 
+      <div style={{
+        display: "flex",
+        gap: 8,
         marginBottom: 20,
         borderBottom: "1px solid #e5e7eb",
         paddingBottom: 0
       }}>
-        <button 
+        <button
           className={`tab-button ${currentTab === "borrow" ? "active" : ""}`}
           onClick={() => setCurrentTab("borrow")}
         >
           🏦 Request Loan
         </button>
-        <button 
+        <button
           className={`tab-button ${currentTab === "lend" ? "active" : ""}`}
           onClick={() => setCurrentTab("lend")}
           style={{ position: 'relative' }}
@@ -203,7 +219,7 @@ function App() {
             <span className="notification-badge">{newRequestsCount}</span>
           )}
         </button>
-        <button 
+        <button
           className={`tab-button ${currentTab === "myloans" ? "active" : ""}`}
           onClick={() => {
             setCurrentTab("myloans");
@@ -217,7 +233,7 @@ function App() {
             <span className="notification-badge">{needsSignatureCount}</span>
           )}
         </button>
-        <button 
+        <button
           className={`tab-button ${currentTab === "profile" ? "active" : ""}`}
           onClick={() => setCurrentTab("profile")}
         >
@@ -237,16 +253,16 @@ function App() {
       {currentTab === "myloans" && (
         <div>
           {!routeLoanId ? (
-            <LoanList 
-              refreshFlag={refreshFlag} 
+            <LoanList
+              refreshFlag={refreshFlag}
               onViewDetails={(loanId) => {
                 console.log('App: Setting routeLoanId to:', loanId);
                 setRouteLoanId(loanId);
               }}
             />
           ) : (
-            <LoanDetail 
-              loanId={routeLoanId} 
+            <LoanDetail
+              loanId={routeLoanId}
               onAction={onAction}
               onBack={() => {
                 setRouteLoanId(null);
@@ -262,7 +278,7 @@ function App() {
       )}
 
       <div className="footer small">
-        <span>Tip: Use Internet Identity to create secure, decentralized accounts</span>
+        <span>© 2025 All Rights Reserved.</span>
       </div>
     </div>
   );
