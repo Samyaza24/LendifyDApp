@@ -369,7 +369,6 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
         }}>
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '12px' }}>
-              <div style={{ fontSize: '40px' }}>📄</div>
               <h3 style={{ margin: 0, color: "white", fontSize: '1.75rem', fontWeight: '700' }}>
                 Loan Details
               </h3>
@@ -1026,7 +1025,7 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
                           <div style={{ color: 'white', fontWeight: '600' }}>{log.paymentMethod}</div>
                         </div>
 
-                        {log.evidenceUrl && log.evidenceUrl.length > 0 && (
+                        {(log.evidenceUrl && log.evidenceUrl.length > 0) && (
                           <div style={{ marginBottom: '12px' }}>
                             <div style={{ fontSize: '0.8rem', color: '#a0aec0', marginBottom: '8px' }}>Payment Evidence:</div>
                             <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
@@ -1074,6 +1073,15 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
                               >
                                 🔗 Open in new tab
                               </a>
+                            </div>
+                          </div>
+                        )}
+                        {(!log.evidenceUrl || log.evidenceUrl.length === 0) && (log.evidenceHash && log.evidenceHash.length > 0) && (
+                          <div style={{ marginBottom: '12px' }}>
+                            <div style={{ fontSize: '0.8rem', color: '#a0aec0', marginBottom: '8px' }}>Payment Evidence:</div>
+                            <div style={{ color: '#a0aec0', fontSize: '0.9rem' }}>
+                              📎 Attachment provided (hash):
+                              <code style={{ marginLeft: 8, color: '#60a5fa' }}>{log.evidenceHash[0]}</code>
                             </div>
                           </div>
                         )}
@@ -1424,11 +1432,15 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
                                 {repaymentLog && (
                                   <div style={{ color: '#cbd5e0', marginTop: 8, display: 'grid', gap: 8 }}>
                                     <div>💳 Payment Method: <strong style={{ color: 'white' }}>{repaymentLog.paymentMethod}</strong></div>
-                                    {repaymentLog.evidenceUrl && repaymentLog.evidenceUrl.length > 0 && (
+                                    {repaymentLog.evidenceUrl && repaymentLog.evidenceUrl.length > 0 ? (
                                       <div>
                                         🖼️ Evidence: <a href={repaymentLog.evidenceUrl[0]} target="_blank" rel="noopener noreferrer" style={{ color: '#60a5fa' }}>Open</a>
                                       </div>
-                                    )}
+                                    ) : (repaymentLog.evidenceHash && repaymentLog.evidenceHash.length > 0) ? (
+                                      <div>
+                                        📎 Attachment hash: <code style={{ color: '#60a5fa' }}>{repaymentLog.evidenceHash[0]}</code>
+                                      </div>
+                                    ) : null}
                                     {repaymentLog.notes && (
                                       <div>📝 Notes: <span style={{ color: 'white' }}>{repaymentLog.notes}</span></div>
                                     )}

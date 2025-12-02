@@ -174,6 +174,9 @@ actor app {
         
         // 2. Create repayment schedule
         ignore smartContractManager.createRepaymentSchedule(fundedLoan, now());
+
+        // 2.5 Notify borrower that loan was funded
+        ignore notificationController.notifyLoanFunded(fundedLoan.borrower, loanId, fundedLoan.amount, now());
         
         // 3. Activate the loan
         ignore loanManager.activateLoan(loanId);

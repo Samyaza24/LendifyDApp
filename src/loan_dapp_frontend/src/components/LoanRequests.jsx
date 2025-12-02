@@ -75,7 +75,7 @@ export default function LoanRequests({ onLoanFunded }) {
 
       const success = await actor.fundLoan(loanId);
       if (success) {
-        const message = `🎉 SUCCESS! Loan funded! Both parties must now sign the agreement.`;
+        const message = `SUCCESS! Loan funded! Both parties must now sign the agreement.`;
         setStatus(message);
         setToast({
           message: message,

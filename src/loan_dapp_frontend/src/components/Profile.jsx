@@ -18,6 +18,7 @@ export default function Profile({ refreshFlag }) {
   const [displayMonthlyIncome, setDisplayMonthlyIncome] = useState("");
   const [bankAccount, setBankAccount] = useState("");
   const [identityVerified, setIdentityVerified] = useState(false);
+  const [isNameLocked, setIsNameLocked] = useState(false);
 
   const loadProfile = async () => {
     setLoading(true);
@@ -41,6 +42,7 @@ export default function Profile({ refreshFlag }) {
         const bankVal = (prof.bankAccount && prof.bankAccount.length > 0) ? prof.bankAccount[0] : "";
 
         setFullName(fullNameVal || "");
+        setIsNameLocked(!!(fullNameVal && String(fullNameVal).trim().length > 0));
         setPhoneNumber(phoneVal || "");
         setEmploymentStatus(employmentVal || "");
         const incomeNumberStr = incomeVal ? (Number(incomeVal) / 100).toString() : "";
@@ -66,8 +68,7 @@ export default function Profile({ refreshFlag }) {
   const handleSave = async () => {
     // Validation - handle fullName whether it's string or array
     const nameValue = typeof fullName === 'string' ? fullName : (Array.isArray(fullName) && fullName.length > 0 ? fullName[0] : "");
-    const fullNameLocked = !!(nameValue && nameValue.trim());
-    if (!fullNameLocked && (!nameValue || !nameValue.trim())) {
+    if (!isNameLocked && (!nameValue || !nameValue.trim())) {
       setToast({ message: "Full name is required", type: "error" });
       return;
     }
@@ -108,6 +109,10 @@ export default function Profile({ refreshFlag }) {
 
       console.log("Profile save successful!");
       setToast({ message: "Profile updated successfully!", type: "success" });
+      // Lock the name after first successful save, if it wasn't already locked
+      if (!isNameLocked && nameValue && nameValue.trim()) {
+        setIsNameLocked(true);
+      }
       setIsEditing(false);
       await loadProfile();
     } catch (err) {
@@ -238,7 +243,7 @@ export default function Profile({ refreshFlag }) {
             Full Name *
           </label>
           {isEditing ? (
-            fullName && fullName.trim().length > 0 ? (
+            isNameLocked ? (
               <div style={{
                 padding: '14px 16px',
                 background: 'rgba(255,255,255,0.05)',

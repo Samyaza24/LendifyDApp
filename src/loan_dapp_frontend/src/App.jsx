@@ -125,7 +125,7 @@ function App() {
   const onAction = () => setRefreshFlag(f => f + 1);
   const onLoanFunded = () => {
     setRefreshFlag(f => f + 1);
-    setToast({ type: 'success', message: '🎉 Loan funded! Both parties must sign to activate.' });
+    setToast({ type: 'success', message: 'Loan funded! Both parties must sign to activate.' });
     setTimeout(() => setToast(null), 6000);
   };
 
