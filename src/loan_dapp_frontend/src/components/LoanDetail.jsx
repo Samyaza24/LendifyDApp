@@ -30,7 +30,6 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
       if (!actor) return;
 
       const logs = await actor.getLoanRepaymentLogs(BigInt(Number(loanId)));
-      console.log('Repayment logs loaded:', logs);
       setRepaymentLogs(logs || []);
     } catch (err) {
       console.error('Error loading repayment logs:', err);
@@ -41,7 +40,6 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
   }
 
   async function load() {
-    console.log('LoanDetail: Loading loan with ID:', loanId);
     setLoading(true);
     setError(null);
 
@@ -53,13 +51,11 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
         return;
       }
       const loanResult = await actor.getLoan(BigInt(Number(loanId)));
-      console.log('Got loan result:', loanResult);
 
       // Handle Motoko optional - it returns [] for None or [value] for Some
       if (Array.isArray(loanResult) && loanResult.length > 0) {
         const loadedLoan = loanResult[0];
         setLoan(loadedLoan);
-        console.log('Loan loaded:', loadedLoan);
 
         // Fetch borrower profile
         try {
@@ -69,11 +65,9 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
 
           if (borrowerPrincipal) {
             const profileResult = await actor.getAccount(borrowerPrincipal);
-            console.log('Borrower profile result:', profileResult);
 
             if (Array.isArray(profileResult) && profileResult.length > 0) {
               setBorrowerProfile(profileResult[0]);
-              console.log('Borrower profile loaded:', profileResult[0]);
             }
           }
         } catch (profileErr) {
@@ -289,32 +283,12 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
     borrower = loan.borrower;
   }
 
-  console.log('LoanDetail Role Debug:', {
-    currentUser,
-    lender: lender ? lender.toString() : 'null',
-    borrower: borrower ? borrower.toString() : 'null',
-    lenderType: typeof lender,
-    borrowerType: typeof borrower,
-    lenderArray: Array.isArray(loan.lender),
-    borrowerArray: Array.isArray(loan.borrower),
-    rawLender: loan.lender,
-    rawBorrower: loan.borrower
-  });
-
   const lenderSigned = signatures.some(sig => sig.signer.toString() === (lender ? lender.toString() : ''));
   const borrowerSigned = signatures.some(sig => sig.signer.toString() === (borrower ? borrower.toString() : ''));
   const currentUserSigned = signatures.some(sig => sig.signer.toString() === currentUser);
   const isLender = currentUser === (lender ? lender.toString() : '');
   const isBorrower = currentUser === (borrower ? borrower.toString() : '');
   const canSign = (isLender || isBorrower) && !currentUserSigned;
-
-  console.log('LoanDetail Role Result:', {
-    isLender,
-    isBorrower,
-    lenderSigned,
-    borrowerSigned,
-    canSign
-  });
 
   const formatCurrency = (amountInCents) => {
     const amount = Number(amountInCents) / 100;
@@ -848,7 +822,9 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
             <span>💳</span> Payment Summary
           </h4>
           {(() => {
-            const totalPaid = loan.repayments.reduce((sum, r) => sum + Number(r.amount), 0);
+            // Use totalRepaid from backend (confirmed repayments only) or calculate from confirmed repaymentLogs
+            const totalPaid = loan.totalRepaid ? Number(loan.totalRepaid) :
+              (loan.repaymentLogs || []).filter(log => log.status === 'confirmed').reduce((sum, log) => sum + Number(log.amount), 0);
             const loanAmount = Number(loan.amount);
             const interestRate = Number(loan.interestRate) / 100; // Convert basis points to percentage
             const duration = Number(loan.duration);

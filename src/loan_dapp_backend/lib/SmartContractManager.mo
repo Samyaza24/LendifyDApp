@@ -114,12 +114,24 @@ module {
 
         switch (foundLoan) {
           case (?loan) {
-            if (loan.status == Types.STATUS_ACTIVE and schedule.nextDueDate < currentTime) {
+            if ((loan.status == Types.STATUS_ACTIVE or loan.status == Types.STATUS_INCOMPLETE) and schedule.nextDueDate < currentTime) {
               let daysPastDue = (currentTime - schedule.nextDueDate) / (24 * 60 * 60 * 1000000000);
               let penaltyRate = 200;
               let penaltyAmount = (schedule.totalAmount * penaltyRate * Int.abs(daysPastDue)) / 10000;
 
-              ignore updateLoanStatus(schedule.loanId, Types.STATUS_OVERDUE);
+              // Check if loan is fully paid - mark as COMPLETED
+              let remainingAmount = loan.amount - loan.totalRepaid;
+              if (remainingAmount == 0) {
+                ignore updateLoanStatus(schedule.loanId, Types.STATUS_COMPLETED);
+              }
+              // Check if loan is not fully paid and past due - mark as INCOMPLETE
+              else if (remainingAmount > 0 and loan.status == Types.STATUS_ACTIVE) {
+                ignore updateLoanStatus(schedule.loanId, Types.STATUS_INCOMPLETE);
+              } 
+              // If still has remaining amount and not INCOMPLETE, mark as OVERDUE
+              else if (loan.status != Types.STATUS_INCOMPLETE and remainingAmount > 0) {
+                ignore updateLoanStatus(schedule.loanId, Types.STATUS_OVERDUE);
+              };
 
               let action : SmartContractAction = {
                 loanId = schedule.loanId;

@@ -3,6 +3,7 @@ import React, { useState, useEffect } from "react";
 import { getActor, getPrincipal } from "../services/actor";
 import { canonicalizeLoan, sha256Hex } from "../utils/hash";
 import { formatNumberWithCommas, removeCommas } from "../utils/formatters";
+import { VALIDATION } from "../config/constants";
 import Toast from "./Toast";
 
 export default function CreateLoan({ onCreated }) {
@@ -61,7 +62,6 @@ export default function CreateLoan({ onCreated }) {
 
           if (fullNameVal && fullNameVal.trim().length > 0) {
             setHasExistingProfile(true);
-            console.log("Existing profile found, skipping borrower step");
             // Pre-fill the form with existing data - handle optional fields as arrays from Motoko
             setFullName(fullNameVal);
             setPhoneNumber(profile.phoneNumber && profile.phoneNumber.length > 0 ? profile.phoneNumber[0] : "");
@@ -74,7 +74,6 @@ export default function CreateLoan({ onCreated }) {
           }
         }
       } catch (err) {
-        console.log("No existing profile found or error loading profile:", err);
       } finally {
         setProfileLoaded(true);
       }
@@ -92,10 +91,10 @@ export default function CreateLoan({ onCreated }) {
 
   const validateBorrowerInfo = () => {
     if (!fullName.trim()) return "Please provide your full name";
-    if (fullName.trim().length < 3) return "Full name must be at least 3 characters";
+    if (fullName.trim().length < VALIDATION.MIN_NAME_LENGTH) return `Full name must be at least ${VALIDATION.MIN_NAME_LENGTH} characters`;
     if (!phoneNumber.trim()) return "Please provide your phone number";
-    if (phoneNumber.length !== 11) return "Phone number must be exactly 11 digits (09XX-XXX-XXXX)";
-    if (!phoneNumber.startsWith('09')) return "Phone number must start with 09";
+    if (phoneNumber.length !== VALIDATION.PHONE_LENGTH) return `Phone number must be exactly ${VALIDATION.PHONE_LENGTH} digits (${VALIDATION.PHONE_PREFIX}XX-XXX-XXXX)`;
+    if (!phoneNumber.startsWith(VALIDATION.PHONE_PREFIX)) return `Phone number must start with ${VALIDATION.PHONE_PREFIX}`;
     if (!employmentStatus.trim()) return "Please provide your employment status";
     if (!monthlyIncome || parseFloat(monthlyIncome) <= 0) return "Please provide your monthly income";
     // Bank account is now optional
@@ -109,8 +108,8 @@ export default function CreateLoan({ onCreated }) {
     const collateralNum = collateralType !== "NONE" ? parseFloat(collateralAmount) : 0;
 
     if (!amount || amountNum <= 0) return "Please enter a valid loan amount";
-    if (!interestRate || rateNum < 0 || rateNum > 100) return "Please enter a valid interest rate (0-100%)";
-    if (!duration || durationNum <= 0 || durationNum > 365) return "Please enter a valid duration (1-365 days)";
+    if (!interestRate || rateNum < 0 || rateNum > VALIDATION.MAX_INTEREST_RATE) return `Please enter a valid interest rate (0-${VALIDATION.MAX_INTEREST_RATE}%)`;
+    if (!duration || durationNum < VALIDATION.MIN_DURATION_DAYS || durationNum > VALIDATION.MAX_DURATION_DAYS) return `Please enter a valid duration (${VALIDATION.MIN_DURATION_DAYS}-${VALIDATION.MAX_DURATION_DAYS} days)`;
     if (collateralType !== "NONE" && (!collateralAmount || collateralNum <= 0)) {
       return "Please enter a valid collateral amount";
     }
@@ -168,7 +167,6 @@ export default function CreateLoan({ onCreated }) {
       if (!actor) throw new Error("Actor not ready");
 
       const currentPrincipal = getPrincipal();
-      console.log("CreateLoan - Current user principal:", currentPrincipal);
 
       // First, save/update user profile
       const monthlyIncomeInCents = Math.round(parseFloat(monthlyIncome) * 100);
@@ -184,7 +182,6 @@ export default function CreateLoan({ onCreated }) {
         maskedBank,
         identityVerified
       );
-      console.log("Profile saved successfully");
 
       // Update the hasExistingProfile flag so it skips this step next time
       setHasExistingProfile(true);
@@ -198,6 +195,9 @@ export default function CreateLoan({ onCreated }) {
       const { Principal } = await import('@dfinity/principal');
       const lenderPrincipalId = Principal.fromText(lenderPrincipal);
 
+      console.log('📤 CreateLoan: Sending loan request to lender:', lenderPrincipal);
+      console.log('📤 CreateLoan: Amount:', amountInCents, 'Rate:', rateInBasisPoints, 'Duration:', durationInDays);
+
       const contractId = await actor.createLoanRequest(
         amountInCents,
         rateInBasisPoints,
@@ -208,7 +208,8 @@ export default function CreateLoan({ onCreated }) {
         lenderPrincipalId  // Send directly to specified lender
       );
 
-      console.log("Created loan with contract ID:", contractId);
+      console.log('✅ CreateLoan: Loan created with contractId:', contractId);
+      console.log('👤 CreateLoan: My principal (borrower):', currentPrincipal);
 
       // Extract loan ID from contract ID (format: LOAN_{id}_{borrower})
       setLoanId(contractId);

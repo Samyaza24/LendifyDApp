@@ -1,8 +1,28 @@
+// Polyfills MUST run before importing any component that may pull in libs assuming Node globals.
+import { Buffer } from 'buffer';
+// Create explicit global variable binding for libraries that directly reference `buffer` identifier.
+// eslint-disable-next-line no-var
+var buffer = Buffer; // required for @otplib/preset-browser bundle
+if (!window.Buffer) window.Buffer = Buffer;
+if (!window.buffer) window.buffer = Buffer;
+if (typeof global === 'undefined') window.global = window;
+if (typeof globalThis !== 'undefined' && !globalThis.Buffer) globalThis.Buffer = Buffer;
+if (!window.process) window.process = { env: {} };
+
 import React from "react";
 import { createRoot } from "react-dom/client";
-import App from "./App";
 import "./index.css";
+import App from "./App";
+import ErrorBoundary from "./components/ErrorBoundary";
+
+// Polyfill Buffer for browser libs that expect Node's Buffer (e.g., otplib/qrcode bundles)
+// Ensure Buffer and variations are globally available for libraries expecting Node env
+// (Already polyfilled above before imports)
 
 const root = createRoot(document.getElementById("root"));
-root.render(<App />);
+root.render(
+    <ErrorBoundary>
+        <App />
+    </ErrorBoundary>
+);
 

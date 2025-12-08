@@ -17,23 +17,19 @@ export default function SmartContractStatus({ loanId, loan }) {
       const actor = getActor();
       if (!actor) return;
 
-      console.log("Loading smart contract data for loan:", loanId);
 
       // Load smart contract actions
       const actions = await actor.getContractActions(BigInt(loanId));
-      console.log("Contract actions:", actions);
       setContractActions(actions || []);
 
       // Load collateral status
       const collateral = await actor.getCollateralStatus(BigInt(loanId));
-      console.log("Collateral status:", collateral);
       if (collateral && collateral.length > 0) {
         setCollateralStatus(collateral[0]);
       }
 
       // Load repayment schedule
       const schedule = await actor.getRepaymentSchedule(BigInt(loanId));
-      console.log("Repayment schedule:", schedule);
       if (schedule && schedule.length > 0) {
         setRepaymentSchedule(schedule[0]);
       }

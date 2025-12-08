@@ -83,21 +83,17 @@ function App() {
 
       // Set route from hash
       const onHash = () => {
-        console.log('Hash changed:', window.location.hash);
         if (window.location.hash.startsWith("#/loan/")) {
           const loanId = window.location.hash.split("/")[2];
-          console.log('Setting routeLoanId to:', loanId);
           setRouteLoanId(loanId);
           setCurrentTab("myloans"); // Auto-switch to My Loans tab
         } else {
-          console.log('Clearing routeLoanId');
           setRouteLoanId(null);
         }
       };
 
       // Listen for custom navigation event
       const onSwitchToMyLoans = (event) => {
-        console.log('switchToMyLoans event received:', event.detail);
         setCurrentTab("myloans");
         setRouteLoanId(event.detail.loanId);
       };
@@ -112,12 +108,22 @@ function App() {
     })();
   }, []);
 
-  // Poll for notification counts every 10 seconds
+  // Poll for notification counts every 30 seconds (optimized from 10s)
   useEffect(() => {
+    let isMounted = true;
+
+    const loadCounts = async () => {
+      if (!isMounted) return;
+      await loadNotificationCounts();
+    };
+
     if (authReady) {
-      loadNotificationCounts();
-      const interval = setInterval(loadNotificationCounts, 10000);
-      return () => clearInterval(interval);
+      loadCounts();
+      const interval = setInterval(loadCounts, 30000); // 30 seconds
+      return () => {
+        isMounted = false;
+        clearInterval(interval);
+      };
     }
   }, [authReady, refreshFlag]);
 
@@ -256,7 +262,6 @@ function App() {
             <LoanList
               refreshFlag={refreshFlag}
               onViewDetails={(loanId) => {
-                console.log('App: Setting routeLoanId to:', loanId);
                 setRouteLoanId(loanId);
               }}
             />

@@ -2,6 +2,9 @@
 import React, { useEffect, useState } from "react";
 import { getActor, getPrincipal } from "../services/actor";
 import Toast from "./Toast";
+import { verifyTotp } from "../utils/totp";
+import { userService } from "../services/userService";
+import { sha256Hex } from "../utils/hash";
 
 export default function LoanRequests({ onLoanFunded }) {
   const [pendingLoans, setPendingLoans] = useState([]);
@@ -12,6 +15,12 @@ export default function LoanRequests({ onLoanFunded }) {
   const [borrowerProfiles, setBorrowerProfiles] = useState({});
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [selectedLoan, setSelectedLoan] = useState(null);
+  const [showTotpModal, setShowTotpModal] = useState(false);
+  const [totpCode, setTotpCode] = useState("");
+  const [totpMode, setTotpMode] = useState("totp"); // 'totp' or 'backup'
+  const [verifyingTotp, setVerifyingTotp] = useState(false);
+  const [totpError, setTotpError] = useState("");
+  const [showCreditInfoModal, setShowCreditInfoModal] = useState(false);
 
   useEffect(() => {
     loadPendingLoans();
@@ -20,12 +29,17 @@ export default function LoanRequests({ onLoanFunded }) {
   const loadPendingLoans = async () => {
     try {
       const actor = getActor();
-      if (!actor) return;
+      if (!actor) {
+        console.log('❌ LoanRequests: No actor available');
+        return;
+      }
 
       const myPrincipal = getPrincipal();
+      console.log('🔍 LoanRequests: Loading loans for lender:', myPrincipal);
 
       // Get all loans and filter for PENDING status targeted at ME
       const allLoans = await actor.listAllLoans();
+      console.log('📋 LoanRequests: Received all loans:', allLoans.length);
       const pending = allLoans.filter(loan => {
         if (loan.status !== "PENDING") return false;
         // Only show loans where I'm the targeted lender (not the borrower)
@@ -36,20 +50,34 @@ export default function LoanRequests({ onLoanFunded }) {
         if (loan.borrower && typeof loan.borrower.toString === 'function' && loan.borrower.toString() === myPrincipal) return false;
         return target === myPrincipal;
       });
+      console.log('✅ LoanRequests: Filtered to', pending.length, 'pending loans for me');
       setPendingLoans(pending);
 
-      // Load borrower profiles for each pending loan
+      // OPTIMIZED: Load borrower profiles in parallel (batch load)
       const profiles = {};
-      for (const loan of pending) {
+      const uniqueBorrowers = [...new Set(pending.map(loan => loan.borrower.toString()))];
+
+      // Load all profiles in parallel instead of sequentially
+      const profilePromises = uniqueBorrowers.map(async (borrowerId) => {
         try {
-          const profile = await actor.getAccount(loan.borrower);
+          const borrowerPrincipal = pending.find(l => l.borrower.toString() === borrowerId).borrower;
+          const profile = await actor.getAccount(borrowerPrincipal);
           if (profile && profile.length > 0) {
-            profiles[loan.borrower.toString()] = profile[0];
+            return { borrowerId, profile: profile[0] };
           }
         } catch (err) {
-          console.error("Error loading profile for", loan.borrower.toString(), err);
+          // Silently handle individual profile load errors
+          return null;
         }
-      }
+      });
+
+      const profileResults = await Promise.all(profilePromises);
+      profileResults.forEach(result => {
+        if (result) {
+          profiles[result.borrowerId] = result.profile;
+        }
+      });
+
       setBorrowerProfiles(profiles);
     } catch (err) {
       console.error("Error loading pending loans:", err);
@@ -64,8 +92,67 @@ export default function LoanRequests({ onLoanFunded }) {
     setShowConfirmModal(true);
   };
 
+  const handleConfirmFunding = async () => {
+    // Check if TOTP is enabled
+    const totpEnabled = await userService.isTotpEnabled();
+    if (totpEnabled) {
+      // Show TOTP verification modal
+      setShowConfirmModal(false);
+      setShowTotpModal(true);
+      setTotpCode("");
+      setTotpError("");
+      setTotpMode("totp");
+    } else {
+      // Proceed without TOTP
+      await handleFundLoan(selectedLoan.id);
+    }
+  };
+
+  const handleTotpVerify = async () => {
+    setVerifyingTotp(true);
+    setTotpError("");
+
+    try {
+      let verified = false;
+
+      if (totpMode === "totp") {
+        // Verify TOTP code - fetch secret from backend
+        const secret = await userService.getTotpSecretForVerification();
+        if (!secret) {
+          setTotpError("TOTP not set up properly");
+          setVerifyingTotp(false);
+          return;
+        }
+        verified = await verifyTotp(totpCode, secret);
+        if (!verified) {
+          setTotpError("Invalid code. Please try again.");
+          setVerifyingTotp(false);
+          return;
+        }
+      } else {
+        // Verify backup code
+        const codeHash = await sha256Hex(totpCode);
+        verified = await userService.consumeTotpBackup(codeHash);
+        if (!verified) {
+          setTotpError("Invalid backup code or already used.");
+          setVerifyingTotp(false);
+          return;
+        }
+      }
+
+      // TOTP verified, proceed with funding
+      setShowTotpModal(false);
+      setTotpCode("");
+      await handleFundLoan(selectedLoan.id);
+    } catch (err) {
+      console.error("TOTP verification error:", err);
+      setTotpError("Verification failed: " + String(err));
+    } finally {
+      setVerifyingTotp(false);
+    }
+  };
+
   const handleFundLoan = async (loanId) => {
-    setShowConfirmModal(false);
     setFundingLoan(loanId);
     setStatus("");
 
@@ -162,14 +249,312 @@ export default function LoanRequests({ onLoanFunded }) {
         padding: '32px',
         borderRadius: '16px'
       }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '16px', marginBottom: '16px' }}>
-          <div style={{ fontSize: '40px' }}>💰</div>
-          <h3 style={{ margin: 0, fontSize: '1.75rem', color: 'white', fontWeight: '700' }}>Lend & Earn</h3>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+            <div style={{ fontSize: '40px' }}>💰</div>
+            <h3 style={{ margin: 0, fontSize: '1.75rem', color: 'white', fontWeight: '700' }}>Lend & Earn</h3>
+          </div>
+          <button
+            aria-label="View credit scoring information"
+            onClick={() => {
+              setShowCreditInfoModal(true);
+            }}
+            style={{
+              width: '32px',
+              height: '32px',
+              borderRadius: '50%',
+              background: 'rgba(110, 231, 183, 0.2)',
+              border: '2px solid #6ee7b7',
+              color: '#6ee7b7',
+              fontSize: '1rem',
+              fontWeight: 'bold',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              transition: 'all 0.2s'
+            }}
+            onMouseOver={(e) => {
+              e.currentTarget.style.background = 'rgba(110, 231, 183, 0.3)';
+              e.currentTarget.style.transform = 'scale(1.1)';
+            }}
+            onMouseOut={(e) => {
+              e.currentTarget.style.background = 'rgba(110, 231, 183, 0.2)';
+              e.currentTarget.style.transform = 'scale(1)';
+            }}
+            title="Credit Scoring Info"
+          >
+            ?
+          </button>
         </div>
-        <div style={{ textAlign: "center", padding: 60 }}>
-          <div style={{ fontSize: "3em", marginBottom: 16 }}>⏳</div>
-          <div style={{ color: "#a0aec0", fontSize: "1.1rem" }}>Loading loan requests...</div>
+        <div style={{
+          textAlign: "center",
+          padding: 60,
+          background: "rgba(255,255,255,0.03)",
+          borderRadius: "12px",
+          border: "1px solid #4a5568"
+        }}>
+          <div style={{
+            fontSize: "3em",
+            marginBottom: 16,
+            animation: "spin 2s linear infinite",
+            display: "inline-block"
+          }}>⏳</div>
+          <style>{`
+            @keyframes spin {
+              from { transform: rotate(0deg); }
+              to { transform: rotate(360deg); }
+            }
+          `}</style>
+          <h4 style={{ margin: "0 0 12px 0", color: "white", fontSize: "1.3rem" }}>Loading Loan Requests...</h4>
+          <p style={{ margin: 0, color: "#a0aec0", fontSize: "0.95rem" }}>
+            Fetching opportunities from the blockchain...
+          </p>
         </div>
+
+        {/* Futuristic Scroll Modal - Credit Scoring Guide */}
+        {showCreditInfoModal && (
+          <>
+            <style>
+              {`
+              @keyframes glowPulse {
+                0%, 100% { box-shadow: 0 0 30px rgba(110, 231, 183, 0.4), 0 0 60px rgba(110, 231, 183, 0.2); }
+                50% { box-shadow: 0 0 40px rgba(110, 231, 183, 0.6), 0 0 80px rgba(110, 231, 183, 0.3); }
+              }
+            `}
+            </style>
+            <div
+              style={{
+                position: "fixed",
+                top: 0,
+                left: 0,
+                right: 0,
+                bottom: 0,
+                background: "rgba(0, 0, 0, 0.85)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                zIndex: 2000,
+                padding: "20px"
+              }}
+              onClick={() => setShowCreditInfoModal(false)}
+            >
+              <div
+                style={{
+                  position: "relative",
+                  maxWidth: "650px",
+                  width: "100%",
+                  maxHeight: "85vh",
+                  background: "linear-gradient(180deg, #0a1929 0%, #1a2332 50%, #0a1929 100%)",
+                  border: "3px solid #6ee7b7",
+                  borderRadius: "40px",
+                  boxShadow: "0 0 30px rgba(110, 231, 183, 0.4), 0 0 60px rgba(110, 231, 183, 0.2)",
+                  animation: "glowPulse 3s infinite",
+                  overflow: "hidden"
+                }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div style={{
+                  height: "30px",
+                  background: "linear-gradient(180deg, rgba(110, 231, 183, 0.3) 0%, transparent 100%)",
+                  borderBottom: "2px solid rgba(110, 231, 183, 0.5)",
+                  position: "relative"
+                }}>
+                  <div style={{
+                    position: "absolute",
+                    top: 0,
+                    left: "50%",
+                    transform: "translateX(-50%)",
+                    width: "80%",
+                    height: "15px",
+                    background: "rgba(110, 231, 183, 0.1)",
+                    borderRadius: "0 0 50% 50%"
+                  }} />
+                </div>
+
+                <div style={{
+                  padding: "30px 40px",
+                  maxHeight: "calc(85vh - 80px)",
+                  overflowY: "auto"
+                }}>
+                  <button
+                    onClick={() => setShowCreditInfoModal(false)}
+                    style={{
+                      position: "absolute",
+                      top: "40px",
+                      right: "20px",
+                      width: "36px",
+                      height: "36px",
+                      borderRadius: "50%",
+                      background: "rgba(239, 68, 68, 0.2)",
+                      border: "2px solid #ef4444",
+                      color: "#ef4444",
+                      fontSize: "1.4rem",
+                      fontWeight: "bold",
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      transition: "all 0.2s",
+                      lineHeight: 1,
+                      zIndex: 10
+                    }}
+                    onMouseOver={(e) => {
+                      e.currentTarget.style.background = "rgba(239, 68, 68, 0.4)";
+                      e.currentTarget.style.transform = "scale(1.1)";
+                    }}
+                    onMouseOut={(e) => {
+                      e.currentTarget.style.background = "rgba(239, 68, 68, 0.2)";
+                      e.currentTarget.style.transform = "scale(1)";
+                    }}
+                  >
+                    ×
+                  </button>
+
+                  <div style={{ textAlign: "center", marginBottom: "30px" }}>
+                    <h2 style={{
+                      margin: "0 0 8px 0",
+                      color: "#6ee7b7",
+                      fontSize: "2rem",
+                      textShadow: "0 0 20px rgba(110, 231, 183, 0.5)",
+                      fontWeight: "700",
+                      letterSpacing: "2px"
+                    }}>CREDIT SCORING SYSTEM</h2>
+                    <div style={{
+                      color: "rgba(110, 231, 183, 0.7)",
+                      fontSize: "0.9rem",
+                      fontFamily: "monospace",
+                      letterSpacing: "1px"
+                    }}>System Algorithm v2.0</div>
+                    <div style={{
+                      width: "100px",
+                      height: "2px",
+                      background: "linear-gradient(90deg, transparent, #6ee7b7, transparent)",
+                      margin: "15px auto 0",
+                      boxShadow: "0 0 10px rgba(110, 231, 183, 0.5)"
+                    }} />
+                  </div>
+
+                  <div style={{ color: "#e2e8f0", lineHeight: "1.8" }}>
+                    <div style={{ marginBottom: "25px" }}>
+                      <h3 style={{ color: "#6ee7b7", fontSize: "1.3rem", marginBottom: "12px", display: "flex", alignItems: "center", gap: "10px" }}>
+                        <span style={{ fontSize: "1.5rem" }}>🎯</span> INITIAL RATING
+                      </h3>
+                      <div style={{
+                        background: "rgba(110, 231, 183, 0.1)",
+                        padding: "15px 20px",
+                        borderRadius: "12px",
+                        border: "1px solid rgba(110, 231, 183, 0.3)"
+                      }}>
+                        <div style={{ fontSize: "1.1rem" }}>Base Score: <span style={{ color: "#6ee7b7", fontWeight: "700", fontFamily: "monospace" }}>500 points</span></div>
+                      </div>
+                    </div>
+
+                    <div style={{ marginBottom: "25px" }}>
+                      <h3 style={{ color: "#6ee7b7", fontSize: "1.3rem", marginBottom: "12px", display: "flex", alignItems: "center", gap: "10px" }}>
+                        <span style={{ fontSize: "1.5rem" }}>⬆️</span> SCORE BONUSES
+                      </h3>
+                      <ul style={{ margin: 0, paddingLeft: "20px" }}>
+                        <li style={{ marginBottom: "8px" }}><strong style={{ color: "#6ee7b7" }}>+100</strong> Identity Verification</li>
+                        <li style={{ marginBottom: "8px" }}><strong style={{ color: "#6ee7b7" }}>+100</strong> Employment Verification</li>
+                        <li style={{ marginBottom: "8px" }}><strong style={{ color: "#6ee7b7" }}>+100</strong> Income Verification</li>
+                        <li style={{ marginBottom: "8px" }}><strong style={{ color: "#6ee7b7" }}>+5</strong> Per On-Time Payment</li>
+                        <li style={{ marginBottom: "8px" }}><strong style={{ color: "#6ee7b7" }}>+50</strong> Loan Completion</li>
+                      </ul>
+                    </div>
+
+                    <div style={{ marginBottom: "25px" }}>
+                      <h3 style={{ color: "#fb923c", fontSize: "1.3rem", marginBottom: "12px", display: "flex", alignItems: "center", gap: "10px" }}>
+                        <span style={{ fontSize: "1.5rem" }}>⬇️</span> SCORE PENALTIES
+                      </h3>
+                      <ul style={{ margin: 0, paddingLeft: "20px" }}>
+                        <li style={{ marginBottom: "8px" }}><strong style={{ color: "#fb923c" }}>-20</strong> Late Payment (1-6 days)</li>
+                        <li style={{ marginBottom: "8px" }}><strong style={{ color: "#fb923c" }}>-30</strong> Incomplete (Past due, still accepting payments)</li>
+                        <li style={{ marginBottom: "8px" }}><strong style={{ color: "#fb923c" }}>-50</strong> Overdue (7+ days late)</li>
+                        <li style={{ marginBottom: "8px" }}><strong style={{ color: "#ef4444" }}>-100</strong> Default (Marked by lender)</li>
+                        <li style={{ marginBottom: "8px" }}><strong style={{ color: "#fb923c" }}>-10</strong> Loan Request Rejected</li>
+                      </ul>
+                    </div>
+
+                    <div>
+                      <h3 style={{ color: "#6ee7b7", fontSize: "1.3rem", marginBottom: "12px", display: "flex", alignItems: "center", gap: "10px" }}>
+                        <span style={{ fontSize: "1.5rem" }}>📊</span> RATING TIERS
+                      </h3>
+                      <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                        <div style={{
+                          background: "rgba(16, 185, 129, 0.2)",
+                          padding: "12px 20px",
+                          borderRadius: "8px",
+                          border: "1px solid rgba(16, 185, 129, 0.4)",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center"
+                        }}>
+                          <span style={{ fontWeight: "700" }}>EXCELLENT</span>
+                          <span style={{ fontFamily: "monospace", color: "#10b981" }}>800-1000</span>
+                        </div>
+                        <div style={{
+                          background: "rgba(110, 231, 183, 0.2)",
+                          padding: "12px 20px",
+                          borderRadius: "8px",
+                          border: "1px solid rgba(110, 231, 183, 0.4)",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center"
+                        }}>
+                          <span style={{ fontWeight: "700" }}>GOOD</span>
+                          <span style={{ fontFamily: "monospace", color: "#6ee7b7" }}>600-799</span>
+                        </div>
+                        <div style={{
+                          background: "rgba(251, 146, 60, 0.2)",
+                          padding: "12px 20px",
+                          borderRadius: "8px",
+                          border: "1px solid rgba(251, 146, 60, 0.4)",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center"
+                        }}>
+                          <span style={{ fontWeight: "700" }}>FAIR</span>
+                          <span style={{ fontFamily: "monospace", color: "#fb923c" }}>400-599</span>
+                        </div>
+                        <div style={{
+                          background: "rgba(239, 68, 68, 0.2)",
+                          padding: "12px 20px",
+                          borderRadius: "8px",
+                          border: "1px solid rgba(239, 68, 68, 0.4)",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center"
+                        }}>
+                          <span style={{ fontWeight: "700" }}>POOR</span>
+                          <span style={{ fontFamily: "monospace", color: "#ef4444" }}>0-399</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div style={{
+                  height: "30px",
+                  background: "linear-gradient(0deg, rgba(110, 231, 183, 0.3) 0%, transparent 100%)",
+                  borderTop: "2px solid rgba(110, 231, 183, 0.5)",
+                  position: "relative"
+                }}>
+                  <div style={{
+                    position: "absolute",
+                    bottom: 0,
+                    left: "50%",
+                    transform: "translateX(-50%)",
+                    width: "80%",
+                    height: "15px",
+                    background: "rgba(110, 231, 183, 0.1)",
+                    borderRadius: "50% 50% 0 0"
+                  }} />
+                </div>
+              </div>
+            </div>
+          </>
+        )}
       </div>
     );
   }
@@ -182,9 +567,42 @@ export default function LoanRequests({ onLoanFunded }) {
         padding: '32px',
         borderRadius: '16px'
       }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '16px', marginBottom: '16px' }}>
-          <div style={{ fontSize: '40px' }}>💰</div>
-          <h3 style={{ margin: 0, fontSize: '1.75rem', color: 'white', fontWeight: '700' }}>Lend & Earn</h3>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+            <div style={{ fontSize: '40px' }}>💰</div>
+            <h3 style={{ margin: 0, fontSize: '1.75rem', color: 'white', fontWeight: '700' }}>Lend & Earn</h3>
+          </div>
+          <button
+            onClick={() => {
+              setShowCreditInfoModal(true);
+            }}
+            style={{
+              width: '32px',
+              height: '32px',
+              borderRadius: '50%',
+              background: 'rgba(110, 231, 183, 0.2)',
+              border: '2px solid #6ee7b7',
+              color: '#6ee7b7',
+              fontSize: '1rem',
+              fontWeight: 'bold',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              transition: 'all 0.2s'
+            }}
+            onMouseOver={(e) => {
+              e.currentTarget.style.background = 'rgba(110, 231, 183, 0.3)';
+              e.currentTarget.style.transform = 'scale(1.1)';
+            }}
+            onMouseOut={(e) => {
+              e.currentTarget.style.background = 'rgba(110, 231, 183, 0.2)';
+              e.currentTarget.style.transform = 'scale(1)';
+            }}
+            title="Credit Scoring Info"
+          >
+            ?
+          </button>
         </div>
         <div style={{
           textAlign: "center",
@@ -197,6 +615,250 @@ export default function LoanRequests({ onLoanFunded }) {
           <h4 style={{ margin: "0 0 12px 0", color: "white", fontSize: "1.5rem" }}>No Loan Requests Available</h4>
           <p style={{ margin: 0, color: "#a0aec0", fontSize: "1rem" }}>Check back later for new borrower requests!</p>
         </div>
+
+        {/* Futuristic Scroll Modal - Credit Scoring Guide */}
+        {showCreditInfoModal && (
+          <>
+            <style>
+              {`
+              @keyframes glowPulse {
+                0%, 100% { box-shadow: 0 0 30px rgba(110, 231, 183, 0.4), 0 0 60px rgba(110, 231, 183, 0.2); }
+                50% { box-shadow: 0 0 40px rgba(110, 231, 183, 0.6), 0 0 80px rgba(110, 231, 183, 0.3); }
+              }
+            `}
+            </style>
+            <div
+              style={{
+                position: "fixed",
+                top: 0,
+                left: 0,
+                right: 0,
+                bottom: 0,
+                background: "rgba(0, 0, 0, 0.85)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                zIndex: 2000,
+                padding: "20px"
+              }}
+              onClick={() => setShowCreditInfoModal(false)}
+            >
+              <div
+                style={{
+                  position: "relative",
+                  maxWidth: "650px",
+                  width: "100%",
+                  maxHeight: "85vh",
+                  background: "linear-gradient(180deg, #0a1929 0%, #1a2332 50%, #0a1929 100%)",
+                  border: "3px solid #6ee7b7",
+                  borderRadius: "40px",
+                  boxShadow: "0 0 30px rgba(110, 231, 183, 0.4), 0 0 60px rgba(110, 231, 183, 0.2)",
+                  animation: "glowPulse 3s infinite",
+                  overflow: "hidden"
+                }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div style={{
+                  height: "30px",
+                  background: "linear-gradient(180deg, rgba(110, 231, 183, 0.3) 0%, transparent 100%)",
+                  borderBottom: "2px solid rgba(110, 231, 183, 0.5)",
+                  position: "relative"
+                }}>
+                  <div style={{
+                    position: "absolute",
+                    top: 0,
+                    left: "50%",
+                    transform: "translateX(-50%)",
+                    width: "80%",
+                    height: "15px",
+                    background: "rgba(110, 231, 183, 0.1)",
+                    borderRadius: "0 0 50% 50%"
+                  }} />
+                </div>
+
+                <div style={{
+                  padding: "30px 40px",
+                  maxHeight: "calc(85vh - 80px)",
+                  overflowY: "auto"
+                }}>
+                  <button
+                    onClick={() => setShowCreditInfoModal(false)}
+                    style={{
+                      position: "absolute",
+                      top: "40px",
+                      right: "20px",
+                      width: "36px",
+                      height: "36px",
+                      borderRadius: "50%",
+                      background: "rgba(239, 68, 68, 0.2)",
+                      border: "2px solid #ef4444",
+                      color: "#ef4444",
+                      fontSize: "1.4rem",
+                      fontWeight: "bold",
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      transition: "all 0.2s",
+                      lineHeight: 1,
+                      zIndex: 10
+                    }}
+                    onMouseOver={(e) => {
+                      e.currentTarget.style.background = "rgba(239, 68, 68, 0.4)";
+                      e.currentTarget.style.transform = "scale(1.1)";
+                    }}
+                    onMouseOut={(e) => {
+                      e.currentTarget.style.background = "rgba(239, 68, 68, 0.2)";
+                      e.currentTarget.style.transform = "scale(1)";
+                    }}
+                  >
+                    ×
+                  </button>
+
+                  <div style={{ textAlign: "center", marginBottom: "30px" }}>
+                    <h2 style={{
+                      margin: "0 0 8px 0",
+                      color: "#6ee7b7",
+                      fontSize: "2rem",
+                      textShadow: "0 0 20px rgba(110, 231, 183, 0.5)",
+                      fontWeight: "700",
+                      letterSpacing: "2px"
+                    }}>CREDIT SCORING SYSTEM</h2>
+                    <div style={{
+                      color: "rgba(110, 231, 183, 0.7)",
+                      fontSize: "0.9rem",
+                      fontFamily: "monospace",
+                      letterSpacing: "1px"
+                    }}>System Algorithm v2.0</div>
+                    <div style={{
+                      width: "100px",
+                      height: "2px",
+                      background: "linear-gradient(90deg, transparent, #6ee7b7, transparent)",
+                      margin: "15px auto 0",
+                      boxShadow: "0 0 10px rgba(110, 231, 183, 0.5)"
+                    }} />
+                  </div>
+
+                  <div style={{ color: "#e2e8f0", lineHeight: "1.8" }}>
+                    <div style={{ marginBottom: "25px" }}>
+                      <h3 style={{ color: "#6ee7b7", fontSize: "1.3rem", marginBottom: "12px", display: "flex", alignItems: "center", gap: "10px" }}>
+                        <span style={{ fontSize: "1.5rem" }}>🎯</span> INITIAL RATING
+                      </h3>
+                      <div style={{
+                        background: "rgba(110, 231, 183, 0.1)",
+                        padding: "15px 20px",
+                        borderRadius: "12px",
+                        border: "1px solid rgba(110, 231, 183, 0.3)"
+                      }}>
+                        <div style={{ fontSize: "1.1rem" }}>Base Score: <span style={{ color: "#6ee7b7", fontWeight: "700", fontFamily: "monospace" }}>500 points</span></div>
+                      </div>
+                    </div>
+
+                    <div style={{ marginBottom: "25px" }}>
+                      <h3 style={{ color: "#6ee7b7", fontSize: "1.3rem", marginBottom: "12px", display: "flex", alignItems: "center", gap: "10px" }}>
+                        <span style={{ fontSize: "1.5rem" }}>⬆️</span> SCORE BONUSES
+                      </h3>
+                      <ul style={{ margin: 0, paddingLeft: "20px" }}>
+                        <li style={{ marginBottom: "8px" }}><strong style={{ color: "#6ee7b7" }}>+100</strong> Identity Verification</li>
+                        <li style={{ marginBottom: "8px" }}><strong style={{ color: "#6ee7b7" }}>+100</strong> Employment Verification</li>
+                        <li style={{ marginBottom: "8px" }}><strong style={{ color: "#6ee7b7" }}>+100</strong> Income Verification</li>
+                        <li style={{ marginBottom: "8px" }}><strong style={{ color: "#6ee7b7" }}>+5</strong> Per On-Time Payment</li>
+                        <li style={{ marginBottom: "8px" }}><strong style={{ color: "#6ee7b7" }}>+50</strong> Loan Completion</li>
+                      </ul>
+                    </div>
+
+                    <div style={{ marginBottom: "25px" }}>
+                      <h3 style={{ color: "#fb923c", fontSize: "1.3rem", marginBottom: "12px", display: "flex", alignItems: "center", gap: "10px" }}>
+                        <span style={{ fontSize: "1.5rem" }}>⬇️</span> SCORE PENALTIES
+                      </h3>
+                      <ul style={{ margin: 0, paddingLeft: "20px" }}>
+                        <li style={{ marginBottom: "8px" }}><strong style={{ color: "#fb923c" }}>-20</strong> Late Payment (1-6 days)</li>
+                        <li style={{ marginBottom: "8px" }}><strong style={{ color: "#fb923c" }}>-30</strong> Incomplete (Past due, still accepting payments)</li>
+                        <li style={{ marginBottom: "8px" }}><strong style={{ color: "#fb923c" }}>-50</strong> Overdue (7+ days late)</li>
+                        <li style={{ marginBottom: "8px" }}><strong style={{ color: "#ef4444" }}>-100</strong> Default (Marked by lender)</li>
+                        <li style={{ marginBottom: "8px" }}><strong style={{ color: "#fb923c" }}>-10</strong> Loan Request Rejected</li>
+                      </ul>
+                    </div>
+
+                    <div>
+                      <h3 style={{ color: "#6ee7b7", fontSize: "1.3rem", marginBottom: "12px", display: "flex", alignItems: "center", gap: "10px" }}>
+                        <span style={{ fontSize: "1.5rem" }}>📊</span> RATING TIERS
+                      </h3>
+                      <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                        <div style={{
+                          background: "rgba(16, 185, 129, 0.2)",
+                          padding: "12px 20px",
+                          borderRadius: "8px",
+                          border: "1px solid rgba(16, 185, 129, 0.4)",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center"
+                        }}>
+                          <span style={{ fontWeight: "700" }}>EXCELLENT</span>
+                          <span style={{ fontFamily: "monospace", color: "#10b981" }}>800-1000</span>
+                        </div>
+                        <div style={{
+                          background: "rgba(110, 231, 183, 0.2)",
+                          padding: "12px 20px",
+                          borderRadius: "8px",
+                          border: "1px solid rgba(110, 231, 183, 0.4)",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center"
+                        }}>
+                          <span style={{ fontWeight: "700" }}>GOOD</span>
+                          <span style={{ fontFamily: "monospace", color: "#6ee7b7" }}>600-799</span>
+                        </div>
+                        <div style={{
+                          background: "rgba(251, 146, 60, 0.2)",
+                          padding: "12px 20px",
+                          borderRadius: "8px",
+                          border: "1px solid rgba(251, 146, 60, 0.4)",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center"
+                        }}>
+                          <span style={{ fontWeight: "700" }}>FAIR</span>
+                          <span style={{ fontFamily: "monospace", color: "#fb923c" }}>400-599</span>
+                        </div>
+                        <div style={{
+                          background: "rgba(239, 68, 68, 0.2)",
+                          padding: "12px 20px",
+                          borderRadius: "8px",
+                          border: "1px solid rgba(239, 68, 68, 0.4)",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center"
+                        }}>
+                          <span style={{ fontWeight: "700" }}>POOR</span>
+                          <span style={{ fontFamily: "monospace", color: "#ef4444" }}>0-399</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div style={{
+                  height: "30px",
+                  background: "linear-gradient(0deg, rgba(110, 231, 183, 0.3) 0%, transparent 100%)",
+                  borderTop: "2px solid rgba(110, 231, 183, 0.5)",
+                  position: "relative"
+                }}>
+                  <div style={{
+                    position: "absolute",
+                    bottom: 0,
+                    left: "50%",
+                    transform: "translateX(-50%)",
+                    width: "80%",
+                    height: "15px",
+                    background: "rgba(110, 231, 183, 0.1)",
+                    borderRadius: "50% 50% 0 0"
+                  }} />
+                </div>
+              </div>
+            </div>
+          </>
+        )}
       </div>
     );
   }
@@ -248,9 +910,40 @@ export default function LoanRequests({ onLoanFunded }) {
         padding: '32px',
         borderRadius: '16px'
       }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '16px', marginBottom: '16px' }}>
-          <div style={{ fontSize: '40px' }}>💰</div>
-          <h3 style={{ margin: 0, fontSize: '1.75rem', color: 'white', fontWeight: '700' }}>Lend & Earn</h3>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+            <div style={{ fontSize: '40px' }}>💰</div>
+            <h3 style={{ margin: 0, fontSize: '1.75rem', color: 'white', fontWeight: '700' }}>Lend & Earn</h3>
+          </div>
+          <button
+            onClick={() => setShowCreditInfoModal(true)}
+            style={{
+              width: '32px',
+              height: '32px',
+              borderRadius: '50%',
+              background: 'rgba(110, 231, 183, 0.2)',
+              border: '2px solid #6ee7b7',
+              color: '#6ee7b7',
+              fontSize: '1rem',
+              fontWeight: 'bold',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              transition: 'all 0.2s'
+            }}
+            onMouseOver={(e) => {
+              e.currentTarget.style.background = 'rgba(110, 231, 183, 0.3)';
+              e.currentTarget.style.transform = 'scale(1.1)';
+            }}
+            onMouseOut={(e) => {
+              e.currentTarget.style.background = 'rgba(110, 231, 183, 0.2)';
+              e.currentTarget.style.transform = 'scale(1)';
+            }}
+            title="Credit Scoring Info"
+          >
+            ?
+          </button>
         </div>
         <p style={{ color: '#a0aec0', marginBottom: '32px', fontSize: '1rem', lineHeight: '1.6' }}>
           Fund borrower requests and earn competitive returns on your investment.
@@ -405,22 +1098,22 @@ export default function LoanRequests({ onLoanFunded }) {
                     </h4>
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 12, fontSize: "0.9rem" }}>
-                    {borrowerProfiles[loan.borrower.toString()].phoneNumber && (
+                    {borrowerProfiles[loan.borrower.toString()].phoneNumber && borrowerProfiles[loan.borrower.toString()].phoneNumber.length > 0 && borrowerProfiles[loan.borrower.toString()].phoneNumber[0] && (
                       <div style={{ color: "#cbd5e0" }}>
                         📞 <strong style={{ color: "white" }}>Phone:</strong> {borrowerProfiles[loan.borrower.toString()].phoneNumber[0].slice(0, 7)}***
                       </div>
                     )}
-                    {borrowerProfiles[loan.borrower.toString()].employmentStatus && (
+                    {borrowerProfiles[loan.borrower.toString()].employmentStatus && borrowerProfiles[loan.borrower.toString()].employmentStatus.length > 0 && borrowerProfiles[loan.borrower.toString()].employmentStatus[0] && (
                       <div style={{ color: "#cbd5e0" }}>
                         💼 <strong style={{ color: "white" }}>Employment:</strong> {borrowerProfiles[loan.borrower.toString()].employmentStatus[0]}
                       </div>
                     )}
-                    {borrowerProfiles[loan.borrower.toString()].monthlyIncome && (
+                    {borrowerProfiles[loan.borrower.toString()].monthlyIncome && borrowerProfiles[loan.borrower.toString()].monthlyIncome.length > 0 && borrowerProfiles[loan.borrower.toString()].monthlyIncome[0] && (
                       <div style={{ color: "#cbd5e0" }}>
                         💰 <strong style={{ color: "white" }}>Income:</strong> {formatCurrency(Number(borrowerProfiles[loan.borrower.toString()].monthlyIncome[0]))}
                       </div>
                     )}
-                    {borrowerProfiles[loan.borrower.toString()].bankAccount && (
+                    {borrowerProfiles[loan.borrower.toString()].bankAccount && borrowerProfiles[loan.borrower.toString()].bankAccount.length > 0 && borrowerProfiles[loan.borrower.toString()].bankAccount[0] && (
                       <div style={{ color: "#cbd5e0" }}>
                         🏦 <strong style={{ color: "white" }}>Bank:</strong> ****{borrowerProfiles[loan.borrower.toString()].bankAccount[0].slice(-4)}
                       </div>
@@ -503,20 +1196,24 @@ export default function LoanRequests({ onLoanFunded }) {
             zIndex: 1000,
             padding: "20px"
           }}>
-            <div style={{
-              background: "linear-gradient(135deg, #1e3a5f 0%, #2d3748 100%)",
-              border: "2px solid #6ee7b7",
-              borderRadius: 20,
-              padding: 32,
-              maxWidth: 600,
-              width: "100%",
-              maxHeight: "90vh",
-              overflowY: "auto",
-              boxShadow: "0 20px 60px rgba(0, 0, 0, 0.5)"
-            }}>
+            <div
+              role="dialog"
+              aria-labelledby="confirm-modal-title"
+              aria-modal="true"
+              style={{
+                background: "linear-gradient(135deg, #1e3a5f 0%, #2d3748 100%)",
+                border: "2px solid #6ee7b7",
+                borderRadius: 20,
+                padding: "24px",
+                maxWidth: "min(600px, calc(100vw - 40px))",
+                width: "100%",
+                maxHeight: "90vh",
+                overflowY: "auto",
+                boxShadow: "0 20px 60px rgba(0, 0, 0, 0.5)"
+              }}>
               <div style={{ textAlign: "center", marginBottom: 24 }}>
-                <div style={{ fontSize: "3rem", marginBottom: 12 }}>⚠️</div>
-                <h2 style={{ margin: "0 0 8px 0", color: "white", fontSize: "1.8rem" }}>Confirm Loan Funding</h2>
+                <div style={{ fontSize: "3rem", marginBottom: 12 }} aria-hidden="true">⚠️</div>
+                <h2 id="confirm-modal-title" style={{ margin: "0 0 8px 0", color: "white", fontSize: "1.8rem" }}>Confirm Loan Funding</h2>
                 <p style={{ color: "#a0aec0", margin: 0 }}>Review borrower details before funding</p>
               </div>
 
@@ -554,22 +1251,22 @@ export default function LoanRequests({ onLoanFunded }) {
                     )}
                   </h3>
                   <div style={{ display: "grid", gap: 12, fontSize: "0.95rem" }}>
-                    {borrowerProfiles[selectedLoan.borrower.toString()].phoneNumber && (
+                    {borrowerProfiles[selectedLoan.borrower.toString()].phoneNumber && borrowerProfiles[selectedLoan.borrower.toString()].phoneNumber.length > 0 && borrowerProfiles[selectedLoan.borrower.toString()].phoneNumber[0] && (
                       <div style={{ color: "#cbd5e0" }}>
                         📞 <strong style={{ color: "white" }}>Phone:</strong> {borrowerProfiles[selectedLoan.borrower.toString()].phoneNumber[0]}
                       </div>
                     )}
-                    {borrowerProfiles[selectedLoan.borrower.toString()].employmentStatus && (
+                    {borrowerProfiles[selectedLoan.borrower.toString()].employmentStatus && borrowerProfiles[selectedLoan.borrower.toString()].employmentStatus.length > 0 && borrowerProfiles[selectedLoan.borrower.toString()].employmentStatus[0] && (
                       <div style={{ color: "#cbd5e0" }}>
                         💼 <strong style={{ color: "white" }}>Employment:</strong> {borrowerProfiles[selectedLoan.borrower.toString()].employmentStatus[0]}
                       </div>
                     )}
-                    {borrowerProfiles[selectedLoan.borrower.toString()].monthlyIncome && (
+                    {borrowerProfiles[selectedLoan.borrower.toString()].monthlyIncome && borrowerProfiles[selectedLoan.borrower.toString()].monthlyIncome.length > 0 && borrowerProfiles[selectedLoan.borrower.toString()].monthlyIncome[0] && (
                       <div style={{ color: "#cbd5e0" }}>
                         💰 <strong style={{ color: "white" }}>Monthly Income:</strong> {formatCurrency(Number(borrowerProfiles[selectedLoan.borrower.toString()].monthlyIncome[0]))}
                       </div>
                     )}
-                    {borrowerProfiles[selectedLoan.borrower.toString()].bankAccount && (
+                    {borrowerProfiles[selectedLoan.borrower.toString()].bankAccount && borrowerProfiles[selectedLoan.borrower.toString()].bankAccount.length > 0 && borrowerProfiles[selectedLoan.borrower.toString()].bankAccount[0] && (
                       <div style={{ color: "#cbd5e0" }}>
                         🏦 <strong style={{ color: "white" }}>Bank Account:</strong> ****{borrowerProfiles[selectedLoan.borrower.toString()].bankAccount[0].slice(-4)}
                       </div>
@@ -617,7 +1314,13 @@ export default function LoanRequests({ onLoanFunded }) {
                   fontSize: "0.9rem",
                   color: "#cbd5e0"
                 }}>
-                  💡 Funds will be disbursed to: <strong style={{ color: "#60a5fa" }}>****{borrowerProfiles[selectedLoan.borrower.toString()].bankAccount[0].slice(-4)}</strong>
+                  💡 Funds will be disbursed to: <strong style={{ color: "#60a5fa" }}>
+                    {borrowerProfiles[selectedLoan.borrower.toString()].bankAccount &&
+                      borrowerProfiles[selectedLoan.borrower.toString()].bankAccount.length > 0 &&
+                      borrowerProfiles[selectedLoan.borrower.toString()].bankAccount[0]
+                      ? `****${borrowerProfiles[selectedLoan.borrower.toString()].bankAccount[0].slice(-4)}`
+                      : "Bank account not provided"}
+                  </strong>
                 </div>
               )}
 
@@ -643,7 +1346,7 @@ export default function LoanRequests({ onLoanFunded }) {
                   Cancel
                 </button>
                 <button
-                  onClick={() => handleFundLoan(selectedLoan.id)}
+                  onClick={handleConfirmFunding}
                   style={{
                     background: "linear-gradient(45deg, #6ee7b7, #10b981)",
                     border: "none",
@@ -671,7 +1374,421 @@ export default function LoanRequests({ onLoanFunded }) {
             </div>
           </div>
         )}
+
+        {/* TOTP Verification Modal */}
+        {showTotpModal && selectedLoan && (
+          <div style={{
+            position: "fixed",
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            background: "rgba(0, 0, 0, 0.8)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 1001,
+            padding: "20px"
+          }}>
+            <div
+              role="dialog"
+              aria-labelledby="totp-modal-title"
+              aria-modal="true"
+              style={{
+                background: "linear-gradient(135deg, #1e3a5f 0%, #2d3748 100%)",
+                border: "2px solid #6ee7b7",
+                borderRadius: 20,
+                padding: "24px",
+                maxWidth: "min(500px, calc(100vw - 40px))",
+                width: "100%",
+                boxShadow: "0 20px 60px rgba(0, 0, 0, 0.5)"
+              }}>
+              <div style={{ textAlign: "center", marginBottom: 24 }}>
+                <div style={{ fontSize: "3rem", marginBottom: 12 }} aria-hidden="true">🔐</div>
+                <h2 id="totp-modal-title" style={{ margin: "0 0 8px 0", color: "white", fontSize: "1.8rem" }}>2FA Verification Required</h2>
+                <p style={{ color: "#a0aec0", margin: 0 }}>Enter your authenticator code to fund this loan</p>
+              </div>
+
+              {/* Loan Amount Display */}
+              <div style={{
+                background: "rgba(110, 231, 183, 0.1)",
+                border: "2px solid #6ee7b7",
+                borderRadius: 12,
+                padding: 16,
+                marginBottom: 24,
+                textAlign: "center"
+              }}>
+                <div style={{ fontSize: "0.85rem", color: "#a0aec0", marginBottom: 4 }}>Funding Amount</div>
+                <div style={{ fontSize: "1.8rem", color: "#6ee7b7", fontWeight: "700" }}>
+                  {formatCurrency(selectedLoan.amount)}
+                </div>
+              </div>
+
+              {/* TOTP Input */}
+              <div style={{ marginBottom: 24 }}>
+                <label style={{ display: "block", color: "white", marginBottom: 8, fontWeight: "600" }}>
+                  {totpMode === "totp" ? "Authenticator Code" : "Backup Code"}
+                </label>
+                <input
+                  type="text"
+                  value={totpCode}
+                  onChange={(e) => {
+                    setTotpCode(e.target.value);
+                    setTotpError("");
+                  }}
+                  placeholder={totpMode === "totp" ? "XXXXXX" : "Enter backup code"}
+                  maxLength={totpMode === "totp" ? 6 : 64}
+                  autoFocus
+                  onKeyPress={(e) => {
+                    if (e.key === "Enter" && totpCode.length >= 6) {
+                      handleTotpVerify();
+                    }
+                  }}
+                  style={{
+                    width: "100%",
+                    padding: "16px",
+                    fontSize: totpMode === "totp" ? "1.8rem" : "1rem",
+                    textAlign: "center",
+                    letterSpacing: totpMode === "totp" ? "0.5em" : "normal",
+                    border: totpError ? "2px solid #ef4444" : "2px solid #4a5568",
+                    borderRadius: 12,
+                    background: "rgba(255,255,255,0.05)",
+                    color: "white",
+                    outline: "none",
+                    transition: "border 0.2s"
+                  }}
+                />
+                {totpError && (
+                  <div style={{
+                    color: "#ef4444",
+                    fontSize: "0.9rem",
+                    marginTop: 8,
+                    textAlign: "center"
+                  }}>
+                    {totpError}
+                  </div>
+                )}
+              </div>
+
+              {/* Toggle between TOTP and Backup */}
+              <div style={{ textAlign: "center", marginBottom: 24 }}>
+                {totpMode === "totp" ? (
+                  <button
+                    onClick={() => {
+                      setTotpMode("backup");
+                      setTotpCode("");
+                      setTotpError("");
+                    }}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      color: "#60a5fa",
+                      fontSize: "0.9rem",
+                      cursor: "pointer",
+                      textDecoration: "underline"
+                    }}
+                  >
+                    Use a backup code
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => {
+                      setTotpMode("totp");
+                      setTotpCode("");
+                      setTotpError("");
+                    }}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      color: "#60a5fa",
+                      fontSize: "0.9rem",
+                      cursor: "pointer",
+                      textDecoration: "underline"
+                    }}
+                  >
+                    Use authenticator code
+                  </button>
+                )}
+              </div>
+
+              {/* Action Buttons */}
+              <div style={{ display: "flex", gap: 12, justifyContent: "flex-end" }}>
+                <button
+                  onClick={() => {
+                    setShowTotpModal(false);
+                    setShowConfirmModal(true);
+                    setTotpCode("");
+                    setTotpError("");
+                  }}
+                  disabled={verifyingTotp}
+                  style={{
+                    background: "transparent",
+                    border: "2px solid #4a5568",
+                    color: verifyingTotp ? "#4a5568" : "white",
+                    padding: "12px 24px",
+                    borderRadius: 10,
+                    fontSize: "1rem",
+                    fontWeight: "600",
+                    cursor: verifyingTotp ? "not-allowed" : "pointer",
+                    transition: "all 0.2s"
+                  }}
+                >
+                  ← Back
+                </button>
+                <button
+                  onClick={handleTotpVerify}
+                  disabled={verifyingTotp || totpCode.length < 6}
+                  style={{
+                    background: (verifyingTotp || totpCode.length < 6) ? "#4a5568" : "linear-gradient(45deg, #6ee7b7, #10b981)",
+                    border: "none",
+                    color: (verifyingTotp || totpCode.length < 6) ? "#a0aec0" : "#04201a",
+                    padding: "12px 32px",
+                    borderRadius: 10,
+                    fontSize: "1rem",
+                    fontWeight: "700",
+                    cursor: (verifyingTotp || totpCode.length < 6) ? "not-allowed" : "pointer",
+                    transition: "all 0.2s",
+                    boxShadow: (verifyingTotp || totpCode.length < 6) ? "none" : "0 4px 15px rgba(110, 231, 183, 0.3)"
+                  }}
+                >
+                  {verifyingTotp ? "Verifying..." : "Verify & Fund"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
       </div>
+
+      {/* Futuristic Scroll Modal - Global (appears for all states) */}
+      {showCreditInfoModal && (
+        <>
+          <style>
+            {`
+              @keyframes glowPulse {
+                0%, 100% { box-shadow: 0 0 30px rgba(110, 231, 183, 0.4), 0 0 60px rgba(110, 231, 183, 0.2); }
+                50% { box-shadow: 0 0 40px rgba(110, 231, 183, 0.6), 0 0 80px rgba(110, 231, 183, 0.3); }
+              }
+            `}
+          </style>
+          <div
+            style={{
+              position: "fixed",
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              background: "rgba(0, 0, 0, 0.85)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              zIndex: 2000,
+              padding: "20px"
+            }}
+            onClick={() => setShowCreditInfoModal(false)}
+          >
+            {/* Scroll Container */}
+            <div
+              role="dialog"
+              aria-labelledby="credit-modal-title"
+              aria-describedby="credit-modal-description"
+              style={{
+                position: "relative",
+                maxWidth: "650px",
+                width: "calc(100% - 40px)",
+                maxHeight: "85vh",
+                background: "linear-gradient(180deg, #0a1929 0%, #1a2332 50%, #0a1929 100%)",
+                border: "3px solid #6ee7b7",
+                borderRadius: "40px",
+                boxShadow: "0 0 30px rgba(110, 231, 183, 0.4), 0 0 60px rgba(110, 231, 183, 0.2)",
+                animation: "glowPulse 3s infinite",
+                overflow: "hidden"
+              }}
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setShowCreditInfoModal(false);
+                }
+              }}
+              tabIndex={-1}
+            >
+              {/* Rolled Top Edge */}
+              <div style={{
+                height: "30px",
+                background: "linear-gradient(180deg, rgba(110, 231, 183, 0.3) 0%, transparent 100%)",
+                borderBottom: "2px solid rgba(110, 231, 183, 0.5)",
+                position: "relative"
+              }}>
+                <div style={{
+                  position: "absolute",
+                  top: 0,
+                  left: "50%",
+                  transform: "translateX(-50%)",
+                  width: "80%",
+                  height: "15px",
+                  background: "rgba(110, 231, 183, 0.1)",
+                  borderRadius: "0 0 50% 50%"
+                }} />
+              </div>
+
+              {/* Scrollable Content */}
+              <div style={{
+                padding: "30px 40px",
+                maxHeight: "calc(85vh - 80px)",
+                overflowY: "auto"
+              }}>
+                {/* Close Button */}
+                <button
+                  onClick={() => setShowCreditInfoModal(false)}
+                  style={{
+                    position: "absolute",
+                    top: "40px",
+                    right: "20px",
+                    width: "36px",
+                    height: "36px",
+                    borderRadius: "50%",
+                    background: "rgba(239, 68, 68, 0.2)",
+                    border: "2px solid #ef4444",
+                    color: "#ef4444",
+                    fontSize: "1.4rem",
+                    fontWeight: "bold",
+                    cursor: "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    transition: "all 0.2s",
+                    lineHeight: 1,
+                    zIndex: 10
+                  }}
+                  onMouseOver={(e) => {
+                    e.currentTarget.style.background = "rgba(239, 68, 68, 0.4)";
+                    e.currentTarget.style.transform = "scale(1.1)";
+                  }}
+                  onMouseOut={(e) => {
+                    e.currentTarget.style.background = "rgba(239, 68, 68, 0.2)";
+                    e.currentTarget.style.transform = "scale(1)";
+                  }}
+                >
+                  ×
+                </button>
+
+                {/* Header with System Message Style */}
+                <div style={{ textAlign: "center", marginBottom: 30 }}>
+                  <div style={{
+                    fontSize: "3rem",
+                    marginBottom: 12,
+                    filter: "drop-shadow(0 0 10px rgba(110, 231, 183, 0.6))"
+                  }} aria-hidden="true">⭐</div>
+                  <h2 id="credit-modal-title" style={{
+                    margin: "0 0 8px 0",
+                    color: "#6ee7b7",
+                    fontSize: "1.8rem",
+                    fontWeight: "700",
+                    textShadow: "0 0 10px rgba(110, 231, 183, 0.5)",
+                    letterSpacing: "1px"
+                  }}>
+                    CREDIT SCORING SYSTEM
+                  </h2>
+                  <div style={{
+                    display: "inline-block",
+                    padding: "4px 16px",
+                    background: "rgba(110, 231, 183, 0.1)",
+                    border: "1px solid rgba(110, 231, 183, 0.3)",
+                    borderRadius: "20px",
+                    color: "#6ee7b7",
+                    fontSize: "0.75rem",
+                    letterSpacing: "2px",
+                    fontWeight: "600"
+                  }}>
+                    SYSTEM MESSAGE
+                  </div>
+                </div>
+
+                {/* Content Sections with Futuristic Styling */}
+                <div id="credit-modal-description">
+                  <div style={{ background: "rgba(110, 231, 183, 0.05)", border: "2px solid rgba(110, 231, 183, 0.3)", borderRadius: 12, padding: 18, marginBottom: 16 }}>
+                    <h3 style={{ margin: "0 0 10px 0", color: "#6ee7b7", fontSize: "1.1rem", fontWeight: "700", letterSpacing: "0.5px" }}>
+                      🎯 STARTING SCORE
+                    </h3>
+                    <p style={{ color: "#cbd5e0", margin: 0, fontSize: "0.9rem", lineHeight: "1.6" }}>
+                      New users initialize with <strong style={{ color: "#6ee7b7" }}>500 points</strong> (max: 1000).
+                    </p>
+                  </div>
+
+                  <div style={{ background: "rgba(110, 231, 183, 0.05)", border: "2px solid rgba(110, 231, 183, 0.3)", borderRadius: 12, padding: 18, marginBottom: 16 }}>
+                    <h3 style={{ margin: "0 0 14px 0", color: "#6ee7b7", fontSize: "1.1rem", fontWeight: "700", letterSpacing: "0.5px" }}>
+                      ✅ SCORE INCREASES
+                    </h3>
+                    <div style={{ fontSize: "0.85rem", color: "#cbd5e0", lineHeight: "1.8" }}>
+                      <div style={{ marginBottom: 8 }}><span style={{ color: "#6ee7b7" }}>▸</span> <strong>Identity Verified:</strong> +100</div>
+                      <div style={{ marginBottom: 8 }}><span style={{ color: "#6ee7b7" }}>▸</span> <strong>Full-time Employment:</strong> +100 (+50 part-time)</div>
+                      <div style={{ marginBottom: 8 }}><span style={{ color: "#6ee7b7" }}>▸</span> <strong>High Income:</strong> +100 ({'>'}₱20k) | +50 ({'>'}₱10k)</div>
+                      <div style={{ marginBottom: 8 }}><span style={{ color: "#6ee7b7" }}>▸</span> <strong>On-Time Payment:</strong> +5 each</div>
+                      <div><span style={{ color: "#6ee7b7" }}>▸</span> <strong>Loan Completed:</strong> +50</div>
+                    </div>
+                  </div>
+
+                  <div style={{ background: "rgba(239, 68, 68, 0.05)", border: "2px solid rgba(239, 68, 68, 0.3)", borderRadius: 12, padding: 18, marginBottom: 16 }}>
+                    <h3 style={{ margin: "0 0 14px 0", color: "#ef4444", fontSize: "1.1rem", fontWeight: "700", letterSpacing: "0.5px" }}>
+                      ❌ SCORE DECREASES
+                    </h3>
+                    <div style={{ fontSize: "0.85rem", color: "#cbd5e0", lineHeight: "1.8" }}>
+                      <div style={{ marginBottom: 8 }}><span style={{ color: "#ef4444" }}>▸</span> <strong>Late Payment:</strong> -20 each</div>
+                      <div style={{ marginBottom: 8 }}><span style={{ color: "#ef4444" }}>▸</span> <strong>Incomplete (Past Due):</strong> -30</div>
+                      <div style={{ marginBottom: 8 }}><span style={{ color: "#ef4444" }}>▸</span> <strong>7+ Days Overdue:</strong> -50</div>
+                      <div style={{ marginBottom: 8 }}><span style={{ color: "#ef4444" }}>▸</span> <strong style={{ color: "#ef4444" }}>Loan Default:</strong> <span style={{ color: "#ef4444", fontWeight: "bold" }}>-100</span></div>
+                      <div><span style={{ color: "#ef4444" }}>▸</span> <strong>Payment Rejected:</strong> -10</div>
+                    </div>
+                  </div>
+
+                  <div style={{ background: "rgba(96, 165, 250, 0.05)", border: "2px solid rgba(96, 165, 250, 0.3)", borderRadius: 12, padding: 18 }}>
+                    <h3 style={{ margin: "0 0 14px 0", color: "#60a5fa", fontSize: "1.1rem", fontWeight: "700", letterSpacing: "0.5px" }}>
+                      📊 SCORE RANGES
+                    </h3>
+                    <div style={{ display: "grid", gap: 10, fontSize: "0.9rem" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", padding: "8px 12px", background: "rgba(110, 231, 183, 0.1)", borderRadius: 8 }}>
+                        <span style={{ color: "white", fontWeight: "700" }}>800-1000</span>
+                        <span style={{ color: "#6ee7b7", fontWeight: "600" }}>EXCELLENT</span>
+                      </div>
+                      <div style={{ display: "flex", justifyContent: "space-between", padding: "8px 12px", background: "rgba(96, 165, 250, 0.1)", borderRadius: 8 }}>
+                        <span style={{ color: "white", fontWeight: "700" }}>600-799</span>
+                        <span style={{ color: "#60a5fa", fontWeight: "600" }}>GOOD</span>
+                      </div>
+                      <div style={{ display: "flex", justifyContent: "space-between", padding: "8px 12px", background: "rgba(251, 191, 36, 0.1)", borderRadius: 8 }}>
+                        <span style={{ color: "white", fontWeight: "700" }}>400-599</span>
+                        <span style={{ color: "#fbbf24", fontWeight: "600" }}>FAIR</span>
+                      </div>
+                      <div style={{ display: "flex", justifyContent: "space-between", padding: "8px 12px", background: "rgba(239, 68, 68, 0.1)", borderRadius: 8 }}>
+                        <span style={{ color: "white", fontWeight: "700" }}>0-399</span>
+                        <span style={{ color: "#ef4444", fontWeight: "600" }}>POOR</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Rolled Bottom Edge */}
+              <div style={{
+                height: "30px",
+                background: "linear-gradient(0deg, rgba(110, 231, 183, 0.3) 0%, transparent 100%)",
+                borderTop: "2px solid rgba(110, 231, 183, 0.5)",
+                position: "relative"
+              }}>
+                <div style={{
+                  position: "absolute",
+                  bottom: 0,
+                  left: "50%",
+                  transform: "translateX(-50%)",
+                  width: "80%",
+                  height: "15px",
+                  background: "rgba(110, 231, 183, 0.1)",
+                  borderRadius: "50% 50% 0 0"
+                }} />
+              </div>
+            </div>
+          </div>
+        </>
+      )}
     </>
   );
 }

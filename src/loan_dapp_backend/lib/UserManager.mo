@@ -10,9 +10,11 @@ module {
   public type UserAccount = Types.UserAccount;
   public type UserId = Types.UserId;
   public type Timestamp = Types.Timestamp;
+  public type TotpState = Types.TotpState;
 
   public class UserManager() {
     let users = Buffer.Buffer<UserAccount>(0);
+    let totpStates = Buffer.Buffer<TotpState>(0);
 
     // Create a new user account
     public func createAccount(caller: Principal, name: Text, email: Text, now: Timestamp) : Bool {
@@ -89,7 +91,109 @@ module {
           defaultedLoans = [];
         };
         users.add(newUser);
+        // Initialize empty TOTP state for new user
+        let state : TotpState = {
+          userId = caller;
+          enabled = false;
+          secret = null;
+          backupCodesHashed = [];
+          lastUsedStep = null;
+          skew = 1;
+        };
+        totpStates.add(state);
       };
+    };
+
+    // ============ TOTP MANAGEMENT ============
+
+    // Get TOTP state for a user
+    public func getTotpState(userId: Principal) : ?TotpState {
+      for (st in totpStates.vals()) {
+        if (Principal.equal(st.userId, userId)) { return ?st };
+      };
+      null
+    };
+
+    // Ensure a TOTP state exists for a user (internal helper)
+    func ensureTotpState(userId: Principal) : Nat {
+      var idx : Nat = 0;
+      label l for (st in totpStates.vals()) {
+        if (Principal.equal(st.userId, userId)) { break l };
+        idx += 1;
+      };
+      if (idx < totpStates.size()) { return idx };
+      let st : TotpState = {
+        userId = userId;
+        enabled = false;
+        secret = null;
+        backupCodesHashed = [];
+        lastUsedStep = null;
+        skew = 1;
+      };
+      totpStates.add(st);
+      return totpStates.size() - 1;
+    };
+
+    public func enableTotp(userId: Principal, secret: Text, backupCodesHashed: [Text], skew: Nat) : Bool {
+      let idx = ensureTotpState(userId);
+      let current = totpStates.get(idx);
+      let updated : TotpState = {
+        userId = current.userId;
+        enabled = true;
+        secret = ?secret;
+        backupCodesHashed = backupCodesHashed;
+        lastUsedStep = current.lastUsedStep;
+        skew = if (skew == 0) { 1 } else { skew };
+      };
+      totpStates.put(idx, updated);
+      true
+    };
+
+    public func disableTotp(userId: Principal) : Bool {
+      let idx = ensureTotpState(userId);
+      let current = totpStates.get(idx);
+      let updated : TotpState = {
+        userId = current.userId;
+        enabled = false;
+        secret = null;
+        backupCodesHashed = [];
+        lastUsedStep = null;
+        skew = current.skew;
+      };
+      totpStates.put(idx, updated);
+      true
+    };
+
+    // Remove a matching backup code hash if present
+    public func consumeBackupCode(userId: Principal, codeHash: Text) : Bool {
+      let idx = ensureTotpState(userId);
+      let current = totpStates.get(idx);
+      var remaining : [Text] = [];
+      var found : Bool = false;
+      for (h in current.backupCodesHashed.vals()) {
+        if (h == codeHash and not found) {
+          found := true;
+        } else {
+          remaining := Array.append<Text>(remaining, [h]);
+        };
+      };
+      if (not found) { return false };
+      let updated : TotpState = {
+        userId = current.userId;
+        enabled = current.enabled;
+        secret = current.secret;
+        backupCodesHashed = remaining;
+        lastUsedStep = current.lastUsedStep;
+        skew = current.skew;
+      };
+      totpStates.put(idx, updated);
+      true
+    };
+
+    // Export/import for stable storage
+    public func exportTotpStates() : [TotpState] { Buffer.toArray(totpStates) };
+    public func importTotpStates(states: [TotpState]) : () {
+      for (s in states.vals()) { totpStates.add(s) };
     };
 
     // Get account by user ID

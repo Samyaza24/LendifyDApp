@@ -4,6 +4,7 @@ import Nat "mo:base/Nat";
 import Text "mo:base/Text";
 import Int "mo:base/Int";
 import Array "mo:base/Array";
+import Random "mo:base/Random";
 
 import Types "./lib/Types";
 import UserManager "./lib/UserManager";
@@ -11,9 +12,15 @@ import LoanManager "./lib/LoanManager";
 import SmartContractManager "./lib/SmartContractManager";
 import RepaymentController "./lib/RepaymentController";
 import NotificationController "./lib/NotificationController";
+import Validation "./lib/Validation";
+import RateLimiter "./lib/RateLimiter";
+import TotpManager "./lib/TotpManager";
 
 
 actor app {
+  // Canister owner for access control
+  private stable var owner : Principal = Principal.fromText("aaaaa-aa");
+  
   // Type aliases for public API
   type Timestamp = Types.Timestamp;
   type LoanId = Types.LoanId;
@@ -38,6 +45,7 @@ actor app {
   public type LenderStats = Types.LenderStats;
   public type LoanRequest = Types.LoanRequest;
   public type Loan = Types.Loan;
+  public type TotpState = Types.TotpState;
 
   // Stable storage for upgrades
   stable var loansStable : [Loan] = [];
@@ -48,6 +56,7 @@ actor app {
   stable var actionsStable : [SmartContractAction] = [];
   stable var repaymentLogsStable : [(Text, RepaymentLog)] = [];
   stable var notificationsStable : [(Text, Notification)] = [];
+  stable var totpStatesStable : [TotpState] = [];
   
   // Initialize managers
   let userManager = UserManager.UserManager();
@@ -55,11 +64,13 @@ actor app {
   let smartContractManager = SmartContractManager.SmartContractManager();
   let repaymentController = RepaymentController.RepaymentController();
   let notificationController = NotificationController.NotificationController();
+  let rateLimiter = RateLimiter.RateLimiter();
 
   // Canister upgrade hooks
   system func preupgrade() {
     loansStable := loanManager.getLoans();
     usersStable := userManager.getUsers();
+    totpStatesStable := userManager.exportTotpStates();
     escrowsStable := smartContractManager.getEscrows();
     schedulesStable := smartContractManager.getSchedules();
     actionsStable := smartContractManager.getActions();
@@ -70,6 +81,7 @@ actor app {
   system func postupgrade() {
     loanManager.loadLoans(loansStable);
     userManager.loadUsers(usersStable);
+    userManager.importTotpStates(totpStatesStable);
     smartContractManager.loadEscrows(escrowsStable);
     smartContractManager.loadSchedules(schedulesStable);
     smartContractManager.loadActions(actionsStable);
@@ -85,19 +97,93 @@ actor app {
     actionsStable := [];
     repaymentLogsStable := [];
     notificationsStable := [];
+    totpStatesStable := [];
   };
 
   // Helper function for current timestamp
   func now() : Timestamp { Time.now() };
+  
+  // Helper function to check if caller is owner
+  private func isOwner(caller: Principal) : Bool {
+    Principal.equal(caller, owner)
+  };
+  
+  // Helper function to check if caller is lender (handles optional)
+  private func isLender(caller: Principal, lender: ?Principal) : Bool {
+    switch (lender) {
+      case (?l) { Principal.equal(caller, l) };
+      case null { false };
+    }
+  };
+  
+  // Set the canister owner (can only be called once during initialization)
+  public shared(msg) func initializeOwner() : async Bool {
+    if (not Principal.equal(owner, Principal.fromText("aaaaa-aa"))) {
+      return false; // Already initialized
+    };
+    owner := msg.caller;
+    true
+  };
 
   // ============ USER ACCOUNT MANAGEMENT ============
   
   public shared(msg) func createAccount(name: Text, email: Text) : async Bool {
+    // Rate limiting
+    if (not rateLimiter.checkLimit(msg.caller, "create_account", RateLimiter.ACCOUNT_CREATION_LIMIT, now())) {
+      return false;
+    };
+    
+    // Validation
+    switch (Validation.validateName(name)) {
+      case (?err) { return false };
+      case null {};
+    };
+    switch (Validation.validateEmail(email)) {
+      case (?err) { return false };
+      case null {};
+    };
+    
     userManager.createAccount(msg.caller, name, email, now())
   };
 
-  public query func getAccount(userId: Principal) : async ?UserAccount {
-    userManager.getAccount(userId)
+  // Query with authorization - users can see basic info of others, full info of own account
+  public shared query(msg) func getAccount(userId: Principal) : async ?UserAccount {
+    switch (userManager.getAccount(userId)) {
+      case (?account) {
+        // If querying own account, return full details
+        if (Principal.equal(msg.caller, userId)) {
+          return ?account;
+        };
+        // If querying someone else's account, return limited public info only
+        // (for displaying names in loan lists, etc.)
+        ?{
+          id = account.id;
+          name = account.name;
+          email = ""; // Hide email
+          createdAt = account.createdAt;
+          isVerified = account.isVerified;
+          creditScore = 0; // Hide credit score
+          totalBorrowed = 0; // Hide financial data
+          totalLent = 0;
+          activeLoans = 0;
+          fullName = account.fullName; // Show full name for display
+          phoneNumber = null; // Hide phone
+          address = null; // Hide address
+          employmentStatus = null; // Hide employment
+          monthlyIncome = null; // Hide income
+          bankAccount = null; // Hide bank
+          identityVerified = false; // Hide verification status
+          allowPublicListing = account.allowPublicListing;
+          shareFinancialDetails = false; // Force hide financial details
+          borrowerStats = null; // Hide stats
+          lenderStats = null; // Hide stats
+          badges = []; // Hide badges
+          hasDefaulted = false; // Hide default status
+          defaultedLoans = [];
+        }
+      };
+      case null { null };
+    }
   };
 
   public shared(msg) func hasAccount() : async Bool {
@@ -112,6 +198,20 @@ actor app {
     bankAccount: Text,
     identityVerified: Bool
   ) : async Bool {
+    // Validation
+    switch (Validation.validateName(fullName)) {
+      case (?err) { return false };
+      case null {};
+    };
+    switch (Validation.validatePhoneNumber(phoneNumber)) {
+      case (?err) { return false };
+      case null {};
+    };
+    switch (Validation.validateMonthlyIncome(monthlyIncome)) {
+      case (?err) { return false };
+      case null {};
+    };
+    
     // Auto-create account if needed
     userManager.autoCreateAccount(msg.caller, now());
     // Update profile
@@ -126,6 +226,47 @@ actor app {
     )
   };
 
+  // ============ SECURITY / TOTP MANAGEMENT ============
+
+  // Generate TOTP secret server-side (returns secret ONCE for QR code setup)
+  public shared(msg) func generateTotpSecret() : async Text {
+    userManager.autoCreateAccount(msg.caller, now());
+    let entropy = await Random.blob();
+    TotpManager.generateTotpSecret(entropy)
+  };
+
+  // Enable TOTP with server-generated secret (client sends back first code for verification)
+  public shared(msg) func enableTotp(secret: Text, backupCodesHashed: [Text], skew: Nat) : async Bool {
+    // Ensure user account exists
+    userManager.autoCreateAccount(msg.caller, now());
+    // Store secret in backend - client should discard it after setup
+    userManager.enableTotp(msg.caller, secret, backupCodesHashed, skew)
+  };
+
+  public shared(msg) func disableTotp() : async Bool {
+    userManager.disableTotp(msg.caller)
+  };
+
+  public shared(msg) func consumeTotpBackup(codeHash: Text) : async Bool {
+    userManager.consumeBackupCode(msg.caller, codeHash)
+  };
+
+  public shared(msg) func isTotpEnabled() : async Bool {
+    switch (userManager.getTotpState(msg.caller)) {
+      case (?st) { st.enabled };
+      case null { false };
+    }
+  };
+
+  // Get TOTP secret for verification (TEMPORARY - only for session use)
+  // TODO: Implement HMAC-SHA1 verification on backend to avoid exposing secret
+  public shared(msg) func getTotpSecretForVerification() : async ?Text {
+    switch (userManager.getTotpState(msg.caller)) {
+      case (?st) { st.secret };
+      case null { null };
+    }
+  };
+
   // ============ LOAN MANAGEMENT ============
 
   public shared(msg) func createLoanRequest(
@@ -138,6 +279,22 @@ actor app {
     targetLender: Principal
   ) : async Text {
     let borrower = msg.caller;
+    
+    // Rate limiting
+    if (not rateLimiter.checkLimit(borrower, "create_loan", RateLimiter.LOAN_CREATION_LIMIT, now())) {
+      return "ERROR:RATE_LIMIT_EXCEEDED";
+    };
+    
+    // Comprehensive validation
+    switch (Validation.validateLoanRequest(amount, interestRate, duration, purpose, collateralType, collateralAmount)) {
+      case (?err) { return "ERROR:" # err };
+      case null {};
+    };
+    
+    // Check for overflow
+    if (not Validation.checkDurationOverflow(duration)) {
+      return "ERROR:Duration value would cause arithmetic overflow";
+    };
     
     // Auto-create account if needed
     userManager.autoCreateAccount(borrower, now());
@@ -158,11 +315,63 @@ actor app {
     contractId
   };
 
+  // Funding lock to prevent race conditions
+  stable var fundingLocks : [(LoanId, Bool)] = [];
+  
+  func isLoanLocked(loanId: LoanId) : Bool {
+    for ((id, locked) in fundingLocks.vals()) {
+      if (id == loanId and locked) {
+        return true;
+      };
+    };
+    false
+  };
+  
+  func lockLoan(loanId: LoanId) : () {
+    fundingLocks := Array.append(fundingLocks, [(loanId, true)]);
+  };
+  
+  func unlockLoan(loanId: LoanId) : () {
+    fundingLocks := Array.filter<(LoanId, Bool)>(fundingLocks, func((id, _)) { id != loanId });
+  };
+  
   public shared(msg) func fundLoan(loanId: LoanId) : async Bool {
     let lender = msg.caller;
+    
+    // Check if loan is already being funded (prevent race condition)
+    if (isLoanLocked(loanId)) {
+      return false; // Loan funding in progress
+    };
+    
+    // Lock the loan
+    lockLoan(loanId);
+    
+    // SECURITY: Prevent borrower from funding their own loan
+    switch (loanManager.getLoan(loanId)) {
+      case (?loan) {
+        if (Principal.equal(loan.borrower, lender)) {
+          unlockLoan(loanId);
+          return false; // Cannot fund your own loan
+        };
+        
+        // Check if loan is already funded
+        if (loan.status != Types.STATUS_PENDING) {
+          unlockLoan(loanId);
+          return false; // Loan already funded or not available
+        };
+      };
+      case null { 
+        unlockLoan(loanId);
+        return false;
+      };
+    };
+    
     let success = loanManager.fundLoan(loanId, lender, now());
     
-    if (not success) { return false };
+    if (not success) { 
+      unlockLoan(loanId);
+      return false;
+    };
     
     // Get the funded loan for smart contract operations
     switch (loanManager.getLoan(loanId)) {
@@ -181,17 +390,23 @@ actor app {
         // 3. Activate the loan
         ignore loanManager.activateLoan(loanId);
         
+        // Unlock after successful funding
+        unlockLoan(loanId);
+        
         true
       };
-      case null { false };
+      case null { 
+        unlockLoan(loanId);
+        false;
+      };
     }
   };
 
   // Re-export ContractAccess type
   public type ContractAccess = Types.ContractAccess;
 
-  // Privacy-safe contract sharing
-  public query func getContractDetails(contractId: Text, caller: Principal) : async ?LoanRequest {
+  // Privacy-safe contract sharing (authorized)
+  public shared query(msg) func getContractDetails(contractId: Text) : async ?LoanRequest {
     var foundLoan : ?LoanRequest = null;
     let allLoans = loanManager.getLoans();
     
@@ -204,13 +419,13 @@ actor app {
     
     switch (foundLoan) {
       case (?loan) {
-        let isBorrower = Principal.equal(caller, loan.borrower);
+        let isBorrower = Principal.equal(msg.caller, loan.borrower);
         let isLender = switch (loan.lender) {
-          case (?lender) { Principal.equal(caller, lender) };
+          case (?lender) { Principal.equal(msg.caller, lender) };
           case null { false };
         };
         
-        if (isBorrower or isLender) {
+        if (isBorrower or isLender or isOwner(msg.caller)) {
           ?loan
         } else {
           null
@@ -340,20 +555,58 @@ actor app {
     loanManager.addEvent(loanId, msg.caller, kind, payload, eventHash, now())
   };
 
-  public query func getLoan(loanId: LoanId) : async ?Loan {
-    loanManager.getLoan(loanId)
+  // Query with authorization - only borrower or lender can see loan details
+  public shared query(msg) func getLoan(loanId: LoanId) : async ?Loan {
+    switch (loanManager.getLoan(loanId)) {
+      case (?loan) {
+        // Only borrower, lender, or owner can view
+        if (Principal.equal(msg.caller, loan.borrower) or 
+            isLender(msg.caller, loan.lender) or
+            isOwner(msg.caller)) {
+          ?loan
+        } else {
+          null
+        }
+      };
+      case null { null };
+    }
   };
 
-  public query func listLoansFor(principal: Principal) : async [LoanId] {
+  // Query with authorization - users can only list their own loans
+  public shared query(msg) func listLoansFor(principal: Principal) : async [LoanId] {
+    // Users can only list their own loans unless owner
+    if (not Principal.equal(msg.caller, principal) and not isOwner(msg.caller)) {
+      return [];
+    };
     loanManager.listLoansFor(principal)
   };
 
-  public query func listAllLoans() : async [Loan] {
-    loanManager.listAllLoans()
+  // Query with authorization - returns only public loans (status=pending) or all for owner
+  public shared query(msg) func listAllLoans() : async [Loan] {
+    let allLoans = loanManager.getLoans();
+    if (isOwner(msg.caller)) {
+      return allLoans;
+    };
+    // Filter to only show pending loans (marketplace) and caller's own loans
+    Array.filter<Loan>(allLoans, func(loan: Loan) : Bool {
+      loan.status == Types.STATUS_PENDING or
+      Principal.equal(msg.caller, loan.borrower) or
+      isLender(msg.caller, loan.lender)
+    })
   };
 
-  public query func verifyEventHash(loanId: LoanId, eventId: Nat, expectedHash: Text) : async Bool {
-    loanManager.verifyEventHash(loanId, eventId, expectedHash)
+  // Query with authorization - only involved parties can verify hashes
+  public shared query(msg) func verifyEventHash(loanId: LoanId, eventId: Nat, expectedHash: Text) : async Bool {
+    switch (loanManager.getLoan(loanId)) {
+      case (?loan) {
+        if (Principal.equal(msg.caller, loan.borrower) or
+            isLender(msg.caller, loan.lender) or
+            isOwner(msg.caller)) {
+          loanManager.verifyEventHash(loanId, eventId, expectedHash)
+        } else { false }
+      };
+      case null { false };
+    }
   };
 
   // ============ SMART CONTRACT ENFORCEMENT FUNCTIONS ============
@@ -374,7 +627,18 @@ actor app {
     }
   };
 
-  public func createRepaymentSchedule(loanId: LoanId) : async Bool {
+  // Only borrower, lender, or owner can create repayment schedule
+  public shared(msg) func createRepaymentSchedule(loanId: LoanId) : async Bool {
+    switch (loanManager.getLoan(loanId)) {
+      case (?loan) {
+        if (not (Principal.equal(msg.caller, loan.borrower) or
+                 isLender(msg.caller, loan.lender) or
+                 isOwner(msg.caller))) {
+          return false;
+        };
+      };
+      case null { return false };
+    };
     switch (loanManager.getLoan(loanId)) {
       case (?loan) {
         smartContractManager.createRepaymentSchedule(loan, now())
@@ -383,28 +647,97 @@ actor app {
     }
   };
 
-  public func checkOverduePayments() : async [LoanId] {
+  // Wrapper to handle status updates with credit score effects
+  func updateLoanStatusWithEffects(loanId: LoanId, newStatus: Text) : Bool {
+    let loan = loanManager.getLoan(loanId);
+    switch (loan) {
+      case (?loanData) {
+        // If changing to INCOMPLETE, deduct credit score
+        if (newStatus == Types.STATUS_INCOMPLETE and loanData.status != Types.STATUS_INCOMPLETE) {
+          switch (userManager.getAccount(loanData.borrower)) {
+            case (?borrowerAccount) {
+              // Deduct 30 points for INCOMPLETE status
+              let newScore = if (borrowerAccount.creditScore > 30) {
+                Nat.sub(borrowerAccount.creditScore, 30)
+              } else {
+                0
+              };
+              ignore userManager.updateCreditScore(loanData.borrower, newScore);
+            };
+            case null {};
+          };
+        };
+        loanManager.updateLoanStatus(loanId, newStatus)
+      };
+      case null { false };
+    };
+  };
+
+  // System function - only owner/admin can call
+  public shared(msg) func checkOverduePayments() : async [LoanId] {
+    if (not isOwner(msg.caller)) {
+      return [];
+    };
     smartContractManager.checkOverduePayments(
       loanManager.getLoans,
-      loanManager.updateLoanStatus,
+      updateLoanStatusWithEffects,
       now()
     )
   };
 
-  public func liquidateCollateral(loanId: LoanId) : async Bool {
+  // Only lender or owner can liquidate collateral
+  public shared(msg) func liquidateCollateral(loanId: LoanId) : async Bool {
+    switch (loanManager.getLoan(loanId)) {
+      case (?loan) {
+        if (not (isLender(msg.caller, loan.lender) or isOwner(msg.caller))) {
+          return false;
+        };
+      };
+      case null { return false };
+    };
     smartContractManager.liquidateCollateral(loanId, loanManager.updateLoanStatus, now())
   };
 
-  public query func getContractActions(loanId: LoanId) : async [SmartContractAction] {
-    smartContractManager.getContractActions(loanId)
+  // Query with authorization - only involved parties can see actions
+  public shared query(msg) func getContractActions(loanId: LoanId) : async [SmartContractAction] {
+    switch (loanManager.getLoan(loanId)) {
+      case (?loan) {
+        if (Principal.equal(msg.caller, loan.borrower) or
+            isLender(msg.caller, loan.lender) or
+            isOwner(msg.caller)) {
+          smartContractManager.getContractActions(loanId)
+        } else { [] }
+      };
+      case null { [] };
+    }
   };
 
-  public query func getCollateralStatus(loanId: LoanId) : async ?CollateralEscrow {
-    smartContractManager.getCollateralStatus(loanId)
+  // Query with authorization - only involved parties can see collateral
+  public shared query(msg) func getCollateralStatus(loanId: LoanId) : async ?CollateralEscrow {
+    switch (loanManager.getLoan(loanId)) {
+      case (?loan) {
+        if (Principal.equal(msg.caller, loan.borrower) or
+            isLender(msg.caller, loan.lender) or
+            isOwner(msg.caller)) {
+          smartContractManager.getCollateralStatus(loanId)
+        } else { null }
+      };
+      case null { null };
+    }
   };
 
-  public query func getRepaymentSchedule(loanId: LoanId) : async ?RepaymentSchedule {
-    smartContractManager.getRepaymentSchedule(loanId)
+  // Query with authorization - only involved parties can see schedule
+  public shared query(msg) func getRepaymentSchedule(loanId: LoanId) : async ?RepaymentSchedule {
+    switch (loanManager.getLoan(loanId)) {
+      case (?loan) {
+        if (Principal.equal(msg.caller, loan.borrower) or
+            isLender(msg.caller, loan.lender) or
+            isOwner(msg.caller)) {
+          smartContractManager.getRepaymentSchedule(loanId)
+        } else { null }
+      };
+      case null { null };
+    }
   };
 
   // ============ REPAYMENT LOGGING SYSTEM ============
@@ -418,17 +751,37 @@ actor app {
     evidenceHash: ?Text,
     notes: Text
   ) : async { #ok : Text; #err : Text } {
+    // Rate limiting
+    if (not rateLimiter.checkLimit(msg.caller, "log_repayment", RateLimiter.REPAYMENT_SUBMISSION_LIMIT, now())) {
+      return #err("Rate limit exceeded. Please try again later.");
+    };
+    
     // Check if loan exists and is ACTIVE (both parties signed)
     switch (loanManager.getLoan(loanId)) {
       case (?loan) {
+        // Validate repayment amount
+        switch (Validation.validateRepaymentAmount(amount, loan.amount)) {
+          case (?err) { return #err(err) };
+          case null {};
+        };
+        
         // Check if loan is ACTIVE (both borrower and lender have signed)
-        if (loan.status != Types.STATUS_ACTIVE) {
-          return #err("Loan must be active. Both borrower and lender must sign first.");
+        if (loan.status != Types.STATUS_ACTIVE and loan.status != Types.STATUS_INCOMPLETE) {
+          return #err("Loan must be active to log repayments.");
         };
         
         // Check if caller is the borrower
         if (not Principal.equal(msg.caller, loan.borrower)) {
           return #err("Only the borrower can log repayments");
+        };
+        
+        // Data integrity: Check if total repaid would exceed reasonable amount
+        let currentRepaid = repaymentController.getConfirmedTotal(loanId);
+        let totalWithNewPayment = currentRepaid + amount;
+        let maxReasonablePayment = loan.amount * 3; // Principal + up to 200% interest
+        
+        if (totalWithNewPayment > maxReasonablePayment) {
+          return #err("Total repayments would exceed reasonable amount");
         };
         
         let repaymentId = repaymentController.logRepayment(
@@ -773,19 +1126,52 @@ actor app {
     success
   };
 
-  // Get repayment log by ID
-  public query func getRepaymentLog(repaymentId: Text) : async ?RepaymentLog {
-    repaymentController.getRepaymentLog(repaymentId)
+  // Get repayment log by ID (authorized)
+  public shared query(msg) func getRepaymentLog(repaymentId: Text) : async ?RepaymentLog {
+    switch (repaymentController.getRepaymentLog(repaymentId)) {
+      case (?log) {
+        // Check authorization - must be borrower or lender of the loan
+        switch (loanManager.getLoan(log.loanId)) {
+          case (?loan) {
+            if (Principal.equal(msg.caller, loan.borrower) or
+                isLender(msg.caller, loan.lender) or
+                isOwner(msg.caller)) {
+              ?log
+            } else { null }
+          };
+          case null { null };
+        }
+      };
+      case null { null };
+    }
   };
 
-  // Get all repayment logs for a loan
-  public query func getLoanRepaymentLogs(loanId: LoanId) : async [RepaymentLog] {
-    repaymentController.getLoanRepaymentLogs(loanId)
+  // Get all repayment logs for a loan (authorized)
+  public shared query(msg) func getLoanRepaymentLogs(loanId: LoanId) : async [RepaymentLog] {
+    switch (loanManager.getLoan(loanId)) {
+      case (?loan) {
+        if (Principal.equal(msg.caller, loan.borrower) or
+            isLender(msg.caller, loan.lender) or
+            isOwner(msg.caller)) {
+          repaymentController.getLoanRepaymentLogs(loanId)
+        } else { [] }
+      };
+      case null { [] };
+    }
   };
 
-  // Get confirmed repayments total
-  public query func getConfirmedRepaymentTotal(loanId: LoanId) : async Nat {
-    repaymentController.getConfirmedTotal(loanId)
+  // Get confirmed repayments total (authorized)
+  public shared query(msg) func getConfirmedRepaymentTotal(loanId: LoanId) : async Nat {
+    switch (loanManager.getLoan(loanId)) {
+      case (?loan) {
+        if (Principal.equal(msg.caller, loan.borrower) or
+            isLender(msg.caller, loan.lender) or
+            isOwner(msg.caller)) {
+          repaymentController.getConfirmedTotal(loanId)
+        } else { 0 }
+      };
+      case null { 0 };
+    }
   };
 
   // ============ NOTIFICATION SYSTEM ============
@@ -801,7 +1187,7 @@ actor app {
   };
 
   // Mark notification as read
-  public shared(msg) func markNotificationAsRead(notifId: Text) : async Bool {
+  public shared(_msg) func markNotificationAsRead(notifId: Text) : async Bool {
     notificationController.markAsRead(notifId)
   };
 
@@ -905,8 +1291,11 @@ actor app {
     }
   };
 
-// Check for overdue loans (can be called by anyone or automated)
-public func checkAndNotifyOverdueLoans() : async [LoanId] {
+// Check for overdue loans (system function - owner only)
+public shared(msg) func checkAndNotifyOverdueLoans() : async [LoanId] {
+  if (not isOwner(msg.caller)) {
+    return [];
+  };
     let allLoans = loanManager.getLoans();
     let currentTime = now();
     var overdueLoansArray : [LoanId] = [];

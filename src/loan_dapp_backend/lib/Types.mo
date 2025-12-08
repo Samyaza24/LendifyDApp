@@ -207,6 +207,7 @@ module {
   public let STATUS_FUNDED = "FUNDED";
   public let STATUS_ACTIVE = "ACTIVE";
   public let STATUS_OVERDUE = "OVERDUE";
+  public let STATUS_INCOMPLETE = "INCOMPLETE"; // Past due date but still accepting payments
   public let STATUS_COMPLETED = "COMPLETED";
   public let STATUS_DEFAULTED = "DEFAULTED";
   public let STATUS_DISPUTE = "DISPUTE";
@@ -326,4 +327,16 @@ module {
   public let REPAYMENT_STATUS_CONFIRMED = "confirmed";
   public let REPAYMENT_STATUS_REJECTED = "rejected";
   public let REPAYMENT_STATUS_DISPUTED = "disputed";
+
+  // ============ SECURITY / 2FA TYPES ============
+
+  // Per-user TOTP state stored separately from UserAccount to keep upgrades simple
+  public type TotpState = {
+    userId: Principal;
+    enabled: Bool;
+    secret: ?Text; // base32-encoded secret (encrypted or plain depending on policy)
+    backupCodesHashed: [Text]; // e.g., SHA-256 hex of backup codes
+    lastUsedStep: ?Nat; // last accepted timestep to prevent replay
+    skew: Nat; // allowed +/- window in steps (e.g., 1)
+  };
 }

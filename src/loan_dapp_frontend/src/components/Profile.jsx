@@ -3,6 +3,9 @@ import React, { useEffect, useState } from "react";
 import { getActor, getPrincipal } from "../services/actor";
 import Toast from "./Toast";
 import { formatNumberWithCommas, removeCommas } from "../utils/formatters";
+import { VALIDATION } from "../config/constants";
+import { userService } from "../services/userService";
+import TotpSetup from "./TotpSetup";
 
 export default function Profile({ refreshFlag }) {
   const [profile, setProfile] = useState(null);
@@ -19,6 +22,13 @@ export default function Profile({ refreshFlag }) {
   const [bankAccount, setBankAccount] = useState("");
   const [identityVerified, setIdentityVerified] = useState(false);
   const [isNameLocked, setIsNameLocked] = useState(false);
+  const [totpEnabled, setTotpEnabled] = useState(false);
+  const [backupCodes, setBackupCodes] = useState([]);
+  const [showBackupCodesModal, setShowBackupCodesModal] = useState(false);
+  const [showDisable2FAModal, setShowDisable2FAModal] = useState(false);
+  const [disable2FACode, setDisable2FACode] = useState('');
+  const [disable2FAError, setDisable2FAError] = useState(null);
+  const [disable2FABusy, setDisable2FABusy] = useState(false);
 
   const loadProfile = async () => {
     setLoading(true);
@@ -51,7 +61,6 @@ export default function Profile({ refreshFlag }) {
         setBankAccount(bankVal || "");
         setIdentityVerified(prof.identityVerified || false);
 
-        console.log("Profile loaded:", { fullName: fullNameVal, phone: phoneVal, employment: employmentVal, income: incomeVal, bank: bankVal });
       }
     } catch (err) {
       console.error("Error loading profile:", err);
@@ -63,6 +72,15 @@ export default function Profile({ refreshFlag }) {
 
   useEffect(() => {
     loadProfile();
+    // Load TOTP status
+    (async () => {
+      try {
+        const enabled = await userService.isTotpEnabled();
+        setTotpEnabled(!!enabled);
+      } catch (e) {
+        console.warn('Failed to load TOTP status', e);
+      }
+    })();
   }, [refreshFlag]); // Reload profile when refreshFlag changes
 
   const handleSave = async () => {
@@ -73,8 +91,8 @@ export default function Profile({ refreshFlag }) {
       return;
     }
 
-    if (phoneNumber && phoneNumber.length !== 11) {
-      setToast({ message: "Phone number must be 11 digits", type: "error" });
+    if (phoneNumber && phoneNumber.length !== VALIDATION.PHONE_LENGTH) {
+      setToast({ message: `Phone number must be ${VALIDATION.PHONE_LENGTH} digits`, type: "error" });
       return;
     }
 
@@ -84,15 +102,6 @@ export default function Profile({ refreshFlag }) {
 
       // Extract string value from fullName (could be string or array)
       const nameValue = typeof fullName === 'string' ? fullName : (Array.isArray(fullName) && fullName.length > 0 ? fullName[0] : "");
-
-      console.log("Saving profile with values:", {
-        fullName: nameValue,
-        phoneNumber: phoneNumber || "",
-        employmentStatus: employmentStatus || "",
-        monthlyIncome: monthlyIncomeInCents,
-        bankAccount: bankAccount || "",
-        identityVerified
-      });
 
       const maskedBank = bankAccount && bankAccount.trim().length > 0
         ? `****${bankAccount.trim().slice(-4)}`
@@ -107,7 +116,6 @@ export default function Profile({ refreshFlag }) {
         identityVerified
       );
 
-      console.log("Profile save successful!");
       setToast({ message: "Profile updated successfully!", type: "success" });
       // Lock the name after first successful save, if it wasn't already locked
       if (!isNameLocked && nameValue && nameValue.trim()) {
@@ -477,28 +485,264 @@ export default function Profile({ refreshFlag }) {
         </div>
       </div>
 
-      {/* Statistics */}
+      {/* Security: Two-Factor Authentication */}
+      <div style={{
+        background: '#2d3748',
+        borderRadius: '16px',
+        padding: '32px',
+        marginBottom: '24px',
+        border: '2px solid #4a5568'
+      }}>
+        <h3 style={{ margin: '0 0 24px 0', color: 'white', fontSize: '1.3rem', fontWeight: '700' }}>
+          Security
+        </h3>
+        {!totpEnabled ? (
+          <TotpSetup
+            principal={getPrincipal()}
+            api={userService}
+            onEnabled={({ backupCodes }) => {
+              setBackupCodes(backupCodes);
+              setShowBackupCodesModal(true);
+            }}
+          />
+        ) : (
+          <div className="card">
+            <h3>Two-Factor Authentication</h3>
+            <p>2FA is enabled on your account.</p>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                className="button secondary"
+                onClick={() => {
+                  setDisable2FACode('');
+                  setDisable2FAError(null);
+                  setShowDisable2FAModal(true);
+                }}
+              >Disable 2FA</button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Backup Codes Modal */}
+      {showBackupCodesModal && (
+        <div style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          background: 'rgba(0,0,0,0.8)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 1000,
+          padding: '20px'
+        }}>
+          <div style={{
+            background: '#1a202c',
+            borderRadius: '16px',
+            padding: '32px',
+            maxWidth: '500px',
+            width: '100%',
+            border: '2px solid #6ee7b7'
+          }}>
+            <h3 style={{ margin: '0 0 16px 0', color: '#6ee7b7', fontSize: '1.5rem', fontWeight: '700' }}>
+              ✅ 2FA Successfully Enabled!
+            </h3>
+            <p style={{ color: '#a0aec0', marginBottom: '20px' }}>
+              Save these backup codes securely. You can use each code once if you lose access to your authenticator app.
+            </p>
+            <div style={{ background: '#2d3748', padding: '20px', borderRadius: '12px', marginBottom: '20px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '12px' }}>
+                {backupCodes.map((code, idx) => (
+                  <code key={idx} style={{
+                    background: '#111827',
+                    padding: '10px 12px',
+                    borderRadius: '8px',
+                    color: '#6ee7b7',
+                    fontSize: '0.95rem',
+                    textAlign: 'center',
+                    fontWeight: '600'
+                  }}>{code}</code>
+                ))}
+              </div>
+            </div>
+            <div style={{ background: 'rgba(251, 191, 36, 0.1)', padding: '12px', borderRadius: '8px', marginBottom: '20px', border: '1px solid #fbbf24' }}>
+              <p style={{ color: '#fbbf24', margin: 0, fontSize: '0.9rem' }}>
+                ⚠️ These codes will not be shown again. Copy them now!
+              </p>
+            </div>
+            <button
+              className="button primary"
+              style={{ width: '100%' }}
+              onClick={() => {
+                setShowBackupCodesModal(false);
+                setTotpEnabled(true);
+                setBackupCodes([]);
+                setToast({ type: 'success', message: '2FA is now active on your account!' });
+                window.location.reload();
+              }}
+            >
+              I Saved the Codes
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Disable 2FA Confirmation Modal */}
+      {showDisable2FAModal && (
+        <div style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          background: 'rgba(0,0,0,0.8)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 1000,
+          padding: '20px'
+        }}>
+          <div style={{
+            background: '#1a202c',
+            borderRadius: '16px',
+            padding: '32px',
+            maxWidth: '450px',
+            width: '100%',
+            border: '2px solid #f87171'
+          }}>
+            <h3 style={{ margin: '0 0 16px 0', color: '#f87171', fontSize: '1.5rem', fontWeight: '700' }}>
+              ⚠️ Disable Two-Factor Authentication
+            </h3>
+            <p style={{ color: '#a0aec0', marginBottom: '20px' }}>
+              Enter the 6-digit code from your authenticator app to confirm you want to disable 2FA.
+            </p>
+            <div style={{ marginBottom: '16px' }}>
+              <label style={{ display: 'block', color: '#a0aec0', fontSize: '0.9rem', marginBottom: '8px', fontWeight: '600' }}>
+                Authenticator Code
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                value={disable2FACode}
+                onChange={(e) => {
+                  const val = e.target.value.replace(/\D/g, '');
+                  if (val.length <= 6) {
+                    setDisable2FACode(val);
+                    setDisable2FAError(null);
+                  }
+                }}
+                placeholder="123456"
+                maxLength={6}
+                autoFocus
+                style={{
+                  width: '100%',
+                  padding: '14px 16px',
+                  borderRadius: '12px',
+                  border: disable2FAError ? '2px solid #f87171' : 'none',
+                  background: '#2d3748',
+                  color: 'white',
+                  fontSize: '1.2rem',
+                  textAlign: 'center',
+                  letterSpacing: '0.5em',
+                  outline: 'none'
+                }}
+              />
+              {disable2FAError && (
+                <div style={{ color: '#f87171', fontSize: '0.9rem', marginTop: '8px' }}>
+                  {disable2FAError}
+                </div>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: '12px' }}>
+              <button
+                className="button secondary"
+                style={{ flex: 1 }}
+                onClick={() => {
+                  setShowDisable2FAModal(false);
+                  setDisable2FACode('');
+                  setDisable2FAError(null);
+                }}
+                disabled={disable2FABusy}
+              >
+                Cancel
+              </button>
+              <button
+                className="button primary"
+                style={{ flex: 1, background: '#f87171' }}
+                onClick={async () => {
+                  if (disable2FACode.length !== 6) {
+                    setDisable2FAError('Please enter a 6-digit code');
+                    return;
+                  }
+                  setDisable2FABusy(true);
+                  setDisable2FAError(null);
+                  try {
+                    // Verify the TOTP code with backend secret
+                    const { verifyTotp } = await import('../utils/totp');
+                    const secret = await userService.getTotpSecretForVerification();
+                    if (!secret) {
+                      setDisable2FAError('TOTP secret not found. Try using a backup code.');
+                      setDisable2FABusy(false);
+                      return;
+                    }
+                    const valid = await verifyTotp(disable2FACode.trim(), secret, 1, 30);
+                    if (!valid) {
+                      setDisable2FAError('Invalid code. Please try again.');
+                      setDisable2FABusy(false);
+                      return;
+                    }
+                    // Code is valid, proceed to disable
+                    const ok = await userService.disableTotp();
+                    if (ok) {
+                      setTotpEnabled(false);
+                      setShowDisable2FAModal(false);
+                      setDisable2FACode('');
+                      setToast({ type: 'success', message: '2FA has been disabled.' });
+                    } else {
+                      setDisable2FAError('Failed to disable 2FA on server.');
+                    }
+                  } catch (e) {
+                    console.error('Disable 2FA error:', e);
+                    setDisable2FAError('Failed to disable 2FA: ' + String(e.message || e));
+                  } finally {
+                    setDisable2FABusy(false);
+                  }
+                }}
+                disabled={disable2FABusy || disable2FACode.length !== 6}
+              >
+                {disable2FABusy ? 'Verifying...' : 'Disable 2FA'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Unified Compact Statistics Section */}
       {profile && (
         <div style={{
           background: 'linear-gradient(135deg, rgba(110, 231, 183, 0.1) 0%, rgba(16, 185, 129, 0.05) 100%)',
           borderRadius: '16px',
-          padding: '32px',
+          padding: '24px',
           border: '2px solid #6ee7b7'
         }}>
-          <h3 style={{ margin: '0 0 24px 0', color: '#6ee7b7', fontSize: '1.3rem', fontWeight: '700' }}>
+          <h3 style={{ margin: '0 0 20px 0', color: '#6ee7b7', fontSize: '1.2rem', fontWeight: '700' }}>
             📊 Your Statistics
           </h3>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px' }}>
+          {/* All Stats in One Grid - Smaller Boxes */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '10px' }}>
             {/* Credit Score */}
             <div style={{
-              background: 'rgba(110, 231, 183, 0.1)',
-              padding: '20px',
-              borderRadius: '12px',
+              background: 'rgba(110, 231, 183, 0.15)',
+              padding: '12px',
+              borderRadius: '8px',
               border: '2px solid #6ee7b7'
             }}>
-              <div style={{ fontSize: '0.85rem', color: '#a0aec0', marginBottom: '8px' }}>⭐ CREDIT SCORE</div>
-              <div style={{ fontSize: '2rem', fontWeight: 'bold', color: '#6ee7b7' }}>
+              <div style={{ fontSize: '0.7rem', color: '#a0aec0', marginBottom: '4px' }}>⭐ CREDIT</div>
+              <div style={{ fontSize: '1.3rem', fontWeight: 'bold', color: '#6ee7b7' }}>
                 {Number(profile.creditScore)}/1000
               </div>
             </div>
@@ -506,12 +750,12 @@ export default function Profile({ refreshFlag }) {
             {/* Total Borrowed */}
             <div style={{
               background: 'rgba(255,255,255,0.05)',
-              padding: '20px',
-              borderRadius: '12px',
+              padding: '12px',
+              borderRadius: '8px',
               border: '1px solid #4a5568'
             }}>
-              <div style={{ fontSize: '0.85rem', color: '#a0aec0', marginBottom: '8px' }}>💰 TOTAL BORROWED</div>
-              <div style={{ fontSize: '1.3rem', fontWeight: 'bold', color: 'white' }}>
+              <div style={{ fontSize: '0.7rem', color: '#a0aec0', marginBottom: '4px' }}>💰 BORROWED</div>
+              <div style={{ fontSize: '1rem', fontWeight: 'bold', color: 'white' }}>
                 {formatCurrency(profile.totalBorrowed)}
               </div>
             </div>
@@ -519,12 +763,12 @@ export default function Profile({ refreshFlag }) {
             {/* Total Lent */}
             <div style={{
               background: 'rgba(255,255,255,0.05)',
-              padding: '20px',
-              borderRadius: '12px',
+              padding: '12px',
+              borderRadius: '8px',
               border: '1px solid #4a5568'
             }}>
-              <div style={{ fontSize: '0.85rem', color: '#a0aec0', marginBottom: '8px' }}>💵 TOTAL LENT</div>
-              <div style={{ fontSize: '1.3rem', fontWeight: 'bold', color: 'white' }}>
+              <div style={{ fontSize: '0.7rem', color: '#a0aec0', marginBottom: '4px' }}>💵 LENT</div>
+              <div style={{ fontSize: '1rem', fontWeight: 'bold', color: 'white' }}>
                 {formatCurrency(profile.totalLent)}
               </div>
             </div>
@@ -532,15 +776,77 @@ export default function Profile({ refreshFlag }) {
             {/* Active Loans */}
             <div style={{
               background: 'rgba(255,255,255,0.05)',
-              padding: '20px',
-              borderRadius: '12px',
+              padding: '12px',
+              borderRadius: '8px',
               border: '1px solid #4a5568'
             }}>
-              <div style={{ fontSize: '0.85rem', color: '#a0aec0', marginBottom: '8px' }}>📊 ACTIVE LOANS</div>
-              <div style={{ fontSize: '2rem', fontWeight: 'bold', color: 'white' }}>
+              <div style={{ fontSize: '0.7rem', color: '#a0aec0', marginBottom: '4px' }}>📊 ACTIVE</div>
+              <div style={{ fontSize: '1.3rem', fontWeight: 'bold', color: 'white' }}>
                 {Number((profile.borrowerStats && profile.borrowerStats[0] && profile.borrowerStats[0].activeLoans) ?? profile.activeLoans)}
               </div>
             </div>
+
+            {/* Borrower Stats - if available */}
+            {profile.borrowerStats && profile.borrowerStats.length > 0 && (() => {
+              const stats = profile.borrowerStats[0];
+              return (
+                <>
+                  <div style={{ background: 'rgba(96, 165, 250, 0.1)', padding: '12px', borderRadius: '8px', border: '1px solid #60a5fa' }}>
+                    <div style={{ fontSize: '0.7rem', color: '#a0aec0', marginBottom: '4px' }}>📊 LOANS TAKEN</div>
+                    <div style={{ fontSize: '1.3rem', fontWeight: 'bold', color: '#60a5fa' }}>{Number(stats.totalLoansReceived)}</div>
+                  </div>
+                  <div style={{ background: 'rgba(110, 231, 183, 0.1)', padding: '12px', borderRadius: '8px', border: '1px solid #6ee7b7' }}>
+                    <div style={{ fontSize: '0.7rem', color: '#a0aec0', marginBottom: '4px' }}>✅ COMPLETED</div>
+                    <div style={{ fontSize: '1.3rem', fontWeight: 'bold', color: '#6ee7b7' }}>{Number(stats.completedLoans)}</div>
+                  </div>
+                  <div style={{ background: 'rgba(110, 231, 183, 0.1)', padding: '12px', borderRadius: '8px', border: '1px solid #6ee7b7' }}>
+                    <div style={{ fontSize: '0.7rem', color: '#a0aec0', marginBottom: '4px' }}>⏱️ ON-TIME</div>
+                    <div style={{ fontSize: '1.3rem', fontWeight: 'bold', color: '#6ee7b7' }}>{(Number(stats.onTimePaymentRatio) / 100).toFixed(1)}%</div>
+                  </div>
+                  <div style={{ background: 'rgba(251, 191, 36, 0.1)', padding: '12px', borderRadius: '8px', border: '1px solid #fbbf24' }}>
+                    <div style={{ fontSize: '0.7rem', color: '#a0aec0', marginBottom: '4px' }}>⏰ LATE</div>
+                    <div style={{ fontSize: '1.3rem', fontWeight: 'bold', color: '#fbbf24' }}>{Number(stats.latePayments)}</div>
+                  </div>
+                  <div style={{ background: Number(stats.defaultedLoans) > 0 ? 'rgba(248, 113, 113, 0.1)' : 'rgba(255,255,255,0.05)', padding: '12px', borderRadius: '8px', border: `1px solid ${Number(stats.defaultedLoans) > 0 ? '#f87171' : '#4a5568'}` }}>
+                    <div style={{ fontSize: '0.7rem', color: '#a0aec0', marginBottom: '4px' }}>❌ DEFAULTS</div>
+                    <div style={{ fontSize: '1.3rem', fontWeight: 'bold', color: Number(stats.defaultedLoans) > 0 ? '#f87171' : 'white' }}>{Number(stats.defaultedLoans)}</div>
+                  </div>
+                  <div style={{ background: Number(stats.disputes) > 0 ? 'rgba(251, 191, 36, 0.1)' : 'rgba(255,255,255,0.05)', padding: '12px', borderRadius: '8px', border: `1px solid ${Number(stats.disputes) > 0 ? '#fbbf24' : '#4a5568'}` }}>
+                    <div style={{ fontSize: '0.7rem', color: '#a0aec0', marginBottom: '4px' }}>⚠️ DISPUTES</div>
+                    <div style={{ fontSize: '1.3rem', fontWeight: 'bold', color: Number(stats.disputes) > 0 ? '#fbbf24' : 'white' }}>{Number(stats.disputes)}</div>
+                  </div>
+                </>
+              );
+            })()}
+
+            {/* Lender Stats - if available */}
+            {profile.lenderStats && profile.lenderStats.length > 0 && (() => {
+              const stats = profile.lenderStats[0];
+              return (
+                <>
+                  <div style={{ background: 'rgba(110, 231, 183, 0.1)', padding: '12px', borderRadius: '8px', border: '1px solid #6ee7b7' }}>
+                    <div style={{ fontSize: '0.7rem', color: '#a0aec0', marginBottom: '4px' }}>📊 FUNDED</div>
+                    <div style={{ fontSize: '1.3rem', fontWeight: 'bold', color: '#6ee7b7' }}>{Number(stats.totalLoansProvided)}</div>
+                  </div>
+                  <div style={{ background: 'rgba(110, 231, 183, 0.1)', padding: '12px', borderRadius: '8px', border: '1px solid #6ee7b7' }}>
+                    <div style={{ fontSize: '0.7rem', color: '#a0aec0', marginBottom: '4px' }}>💰 INVESTED</div>
+                    <div style={{ fontSize: '0.9rem', fontWeight: 'bold', color: '#6ee7b7' }}>{formatCurrency(stats.totalCapitalInvested)}</div>
+                  </div>
+                  <div style={{ background: 'rgba(96, 165, 250, 0.1)', padding: '12px', borderRadius: '8px', border: '1px solid #60a5fa' }}>
+                    <div style={{ fontSize: '0.7rem', color: '#a0aec0', marginBottom: '4px' }}>💵 PROFIT</div>
+                    <div style={{ fontSize: '0.9rem', fontWeight: 'bold', color: '#60a5fa' }}>{formatCurrency(stats.profitEarned)}</div>
+                  </div>
+                  <div style={{ background: 'rgba(110, 231, 183, 0.1)', padding: '12px', borderRadius: '8px', border: '1px solid #6ee7b7' }}>
+                    <div style={{ fontSize: '0.7rem', color: '#a0aec0', marginBottom: '4px' }}>⚡ RESPONSE</div>
+                    <div style={{ fontSize: '1.1rem', fontWeight: 'bold', color: '#60a5fa' }}>{(Number(stats.averageResponseTime) / 3600000000000).toFixed(1)}h</div>
+                  </div>
+                  <div style={{ background: 'rgba(110, 231, 183, 0.1)', padding: '12px', borderRadius: '8px', border: '1px solid #6ee7b7' }}>
+                    <div style={{ fontSize: '0.7rem', color: '#a0aec0', marginBottom: '4px' }}>📋 RELIABILITY</div>
+                    <div style={{ fontSize: '1.3rem', fontWeight: 'bold', color: '#6ee7b7' }}>{(Number(stats.confirmationReliability) / 100).toFixed(1)}%</div>
+                  </div>
+                </>
+              );
+            })()}
           </div>
         </div>
       )}
@@ -596,181 +902,9 @@ export default function Profile({ refreshFlag }) {
         </div>
       )}
 
-      {/* Borrower Stats - Enhanced */}
-      {profile && profile.borrowerStats && profile.borrowerStats.length > 0 && (
-        <div style={{
-          background: 'linear-gradient(135deg, rgba(96, 165, 250, 0.1) 0%, rgba(59, 130, 246, 0.05) 100%)',
-          borderRadius: '16px',
-          padding: '32px',
-          marginTop: '24px',
-          border: '2px solid #60a5fa'
-        }}>
-          <h3 style={{ margin: '0 0 24px 0', color: '#60a5fa', fontSize: '1.3rem', fontWeight: '700' }}>
-            👤 Borrower Statistics
-          </h3>
 
-          {(() => {
-            const stats = profile.borrowerStats[0];
-            return (
-              <>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '16px', marginBottom: '20px' }}>
-                  <div style={{ background: 'rgba(96, 165, 250, 0.1)', padding: '16px', borderRadius: '10px', border: '1px solid #60a5fa' }}>
-                    <div style={{ fontSize: '0.8rem', color: '#a0aec0', marginBottom: '6px' }}>📊 TOTAL LOANS</div>
-                    <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: '#60a5fa' }}>
-                      {Number(stats.totalLoansReceived)}
-                    </div>
-                  </div>
 
-                  <div style={{ background: 'rgba(96, 165, 250, 0.1)', padding: '16px', borderRadius: '10px', border: '1px solid #60a5fa' }}>
-                    <div style={{ fontSize: '0.8rem', color: '#a0aec0', marginBottom: '6px' }}>💰 AMOUNT BORROWED</div>
-                    <div style={{ fontSize: '1.2rem', fontWeight: 'bold', color: '#60a5fa' }}>
-                      {formatCurrency(stats.totalAmountBorrowed)}
-                    </div>
-                  </div>
 
-                  <div style={{ background: 'rgba(110, 231, 183, 0.1)', padding: '16px', borderRadius: '10px', border: '1px solid #6ee7b7' }}>
-                    <div style={{ fontSize: '0.8rem', color: '#a0aec0', marginBottom: '6px' }}>✅ COMPLETED</div>
-                    <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: '#6ee7b7' }}>
-                      {Number(stats.completedLoans)}
-                    </div>
-                  </div>
-
-                  <div style={{ background: 'rgba(255,255,255,0.05)', padding: '16px', borderRadius: '10px', border: '1px solid #4a5568' }}>
-                    <div style={{ fontSize: '0.8rem', color: '#a0aec0', marginBottom: '6px' }}>🔄 ACTIVE</div>
-                    <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: 'white' }}>
-                      {Number(stats.activeLoans)}
-                    </div>
-                  </div>
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '16px' }}>
-                  <div style={{ background: 'rgba(110, 231, 183, 0.1)', padding: '16px', borderRadius: '10px', border: '1px solid #6ee7b7' }}>
-                    <div style={{ fontSize: '0.8rem', color: '#a0aec0', marginBottom: '6px' }}>⏱️ ON-TIME RATE</div>
-                    <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: '#6ee7b7' }}>
-                      {(Number(stats.onTimePaymentRatio) / 100).toFixed(1)}%
-                    </div>
-                  </div>
-
-                  <div style={{ background: 'rgba(251, 191, 36, 0.1)', padding: '16px', borderRadius: '10px', border: '1px solid #fbbf24' }}>
-                    <div style={{ fontSize: '0.8rem', color: '#a0aec0', marginBottom: '6px' }}>⏰ LATE PAYMENTS</div>
-                    <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: '#fbbf24' }}>
-                      {Number(stats.latePayments)}
-                    </div>
-                  </div>
-
-                  <div style={{ background: Number(stats.defaultedLoans) > 0 ? 'rgba(248, 113, 113, 0.1)' : 'rgba(255,255,255,0.05)', padding: '16px', borderRadius: '10px', border: `1px solid ${Number(stats.defaultedLoans) > 0 ? '#f87171' : '#4a5568'}` }}>
-                    <div style={{ fontSize: '0.8rem', color: '#a0aec0', marginBottom: '6px' }}>❌ DEFAULTS</div>
-                    <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: Number(stats.defaultedLoans) > 0 ? '#f87171' : 'white' }}>
-                      {Number(stats.defaultedLoans)}
-                    </div>
-                  </div>
-
-                  <div style={{ background: Number(stats.disputes) > 0 ? 'rgba(251, 191, 36, 0.1)' : 'rgba(255,255,255,0.05)', padding: '16px', borderRadius: '10px', border: `1px solid ${Number(stats.disputes) > 0 ? '#fbbf24' : '#4a5568'}` }}>
-                    <div style={{ fontSize: '0.8rem', color: '#a0aec0', marginBottom: '6px' }}>⚠️ DISPUTES</div>
-                    <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: Number(stats.disputes) > 0 ? '#fbbf24' : 'white' }}>
-                      {Number(stats.disputes)}
-                    </div>
-                  </div>
-                </div>
-
-                {stats.lastBorrowedAt && stats.lastBorrowedAt.length > 0 && (
-                  <div style={{ marginTop: '16px', textAlign: 'center', color: '#a0aec0', fontSize: '0.9rem' }}>
-                    Last borrowed: {new Date(Number(stats.lastBorrowedAt[0]) / 1000000).toLocaleDateString()}
-                  </div>
-                )}
-              </>
-            );
-          })()}
-        </div>
-      )}
-
-      {/* Lender Stats - Enhanced */}
-      {profile && profile.lenderStats && profile.lenderStats.length > 0 && (
-        <div style={{
-          background: 'linear-gradient(135deg, rgba(110, 231, 183, 0.1) 0%, rgba(16, 185, 129, 0.05) 100%)',
-          borderRadius: '16px',
-          padding: '32px',
-          marginTop: '24px',
-          border: '2px solid #6ee7b7'
-        }}>
-          <h3 style={{ margin: '0 0 24px 0', color: '#6ee7b7', fontSize: '1.3rem', fontWeight: '700' }}>
-            🤝 Lender Statistics
-          </h3>
-
-          {(() => {
-            const stats = profile.lenderStats[0];
-            return (
-              <>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '16px', marginBottom: '20px' }}>
-                  <div style={{ background: 'rgba(110, 231, 183, 0.1)', padding: '16px', borderRadius: '10px', border: '1px solid #6ee7b7' }}>
-                    <div style={{ fontSize: '0.8rem', color: '#a0aec0', marginBottom: '6px' }}>📊 LOANS PROVIDED</div>
-                    <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: '#6ee7b7' }}>
-                      {Number(stats.totalLoansProvided)}
-                    </div>
-                  </div>
-
-                  <div style={{ background: 'rgba(110, 231, 183, 0.1)', padding: '16px', borderRadius: '10px', border: '1px solid #6ee7b7' }}>
-                    <div style={{ fontSize: '0.8rem', color: '#a0aec0', marginBottom: '6px' }}>💰 CAPITAL INVESTED</div>
-                    <div style={{ fontSize: '1.2rem', fontWeight: 'bold', color: '#6ee7b7' }}>
-                      {formatCurrency(stats.totalCapitalInvested)}
-                    </div>
-                  </div>
-
-                  <div style={{ background: 'rgba(96, 165, 250, 0.1)', padding: '16px', borderRadius: '10px', border: '1px solid #60a5fa' }}>
-                    <div style={{ fontSize: '0.8rem', color: '#a0aec0', marginBottom: '6px' }}>💵 PROFIT EARNED</div>
-                    <div style={{ fontSize: '1.2rem', fontWeight: 'bold', color: '#60a5fa' }}>
-                      {formatCurrency(stats.profitEarned)}
-                    </div>
-                  </div>
-
-                  <div style={{ background: 'rgba(255,255,255,0.05)', padding: '16px', borderRadius: '10px', border: '1px solid #4a5568' }}>
-                    <div style={{ fontSize: '0.8rem', color: '#a0aec0', marginBottom: '6px' }}>🔄 ACTIVE</div>
-                    <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: 'white' }}>
-                      {Number(stats.activeInvestments)}
-                    </div>
-                  </div>
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '16px' }}>
-                  <div style={{ background: 'rgba(110, 231, 183, 0.1)', padding: '16px', borderRadius: '10px', border: '1px solid #6ee7b7' }}>
-                    <div style={{ fontSize: '0.8rem', color: '#a0aec0', marginBottom: '6px' }}>✅ COMPLETED</div>
-                    <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: '#6ee7b7' }}>
-                      {Number(stats.completedInvestments)}
-                    </div>
-                  </div>
-
-                  <div style={{ background: 'rgba(96, 165, 250, 0.1)', padding: '16px', borderRadius: '10px', border: '1px solid #60a5fa' }}>
-                    <div style={{ fontSize: '0.8rem', color: '#a0aec0', marginBottom: '6px' }}>⚡ RESPONSE TIME</div>
-                    <div style={{ fontSize: '1.3rem', fontWeight: 'bold', color: '#60a5fa' }}>
-                      {(Number(stats.averageResponseTime) / 3600000000000).toFixed(1)}h
-                    </div>
-                  </div>
-
-                  <div style={{ background: 'rgba(110, 231, 183, 0.1)', padding: '16px', borderRadius: '10px', border: '1px solid #6ee7b7' }}>
-                    <div style={{ fontSize: '0.8rem', color: '#a0aec0', marginBottom: '6px' }}>📋 RELIABILITY</div>
-                    <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: '#6ee7b7' }}>
-                      {(Number(stats.confirmationReliability) / 100).toFixed(1)}%
-                    </div>
-                  </div>
-
-                  <div style={{ background: Number(stats.disputesInvolved) > 0 ? 'rgba(251, 191, 36, 0.1)' : 'rgba(255,255,255,0.05)', padding: '16px', borderRadius: '10px', border: `1px solid ${Number(stats.disputesInvolved) > 0 ? '#fbbf24' : '#4a5568'}` }}>
-                    <div style={{ fontSize: '0.8rem', color: '#a0aec0', marginBottom: '6px' }}>⚠️ DISPUTES</div>
-                    <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: Number(stats.disputesInvolved) > 0 ? '#fbbf24' : 'white' }}>
-                      {Number(stats.disputesInvolved)}
-                    </div>
-                  </div>
-                </div>
-
-                {stats.lastLentAt && stats.lastLentAt.length > 0 && (
-                  <div style={{ marginTop: '16px', textAlign: 'center', color: '#a0aec0', fontSize: '0.9rem' }}>
-                    Last lent: {new Date(Number(stats.lastLentAt[0]) / 1000000).toLocaleDateString()}
-                  </div>
-                )}
-              </>
-            );
-          })()}
-        </div>
-      )}
 
       {/* Default Warning */}
       {profile && profile.hasDefaulted && (

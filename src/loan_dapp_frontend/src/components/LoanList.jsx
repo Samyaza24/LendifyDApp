@@ -15,53 +15,51 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
     try {
       const actor = getActor();
       if (!actor) {
+        console.log('❌ LoanList: No actor available');
         return;
       }
       const principalStr = getPrincipal();
-      console.log("LoanList - Loading loans for principal:", principalStr);
+      console.log('🔍 LoanList: Loading loans for principal:', principalStr);
       const principalObj = Principal.fromText(principalStr);
       const ids = await actor.listLoansFor(principalObj);
-      console.log("LoanList - Found loan IDs:", ids);
+      console.log('📋 LoanList: Received loan IDs:', ids);
       const loansArr = [];
       const profilesMap = {};
-      
+
       for (let i = 0; i < ids.length; i++) {
         const id = ids[i];
         const loanResult = await actor.getLoan(id);
         if (loanResult && loanResult.length > 0) {
           const loan = loanResult[0]; // Extract from Motoko optional array format
-          console.log("LoanList - Loaded loan:", loan);
           loansArr.push(loan);
-          
+
           // Fetch counterparty profile (borrower or lender, depending on who the user is)
-          const counterpartyPrincipal = loan.borrower.toString() === principalStr 
+          const counterpartyPrincipal = loan.borrower.toString() === principalStr
             ? loan.lender?.[0] // User is borrower, get lender name
             : loan.borrower;    // User is lender, get borrower name
-            
+
           if (counterpartyPrincipal && !profilesMap[counterpartyPrincipal.toString()]) {
             try {
               const profileResult = await actor.getAccount(counterpartyPrincipal);
               if (profileResult && profileResult.length > 0) {
                 const profile = profileResult[0];
                 // Handle fullName as optional array from Motoko
-                const fullNameVal = (profile.fullName && Array.isArray(profile.fullName) && profile.fullName.length > 0) 
-                  ? profile.fullName[0] 
+                const fullNameVal = (profile.fullName && Array.isArray(profile.fullName) && profile.fullName.length > 0)
+                  ? profile.fullName[0]
                   : (profile.fullName || "Anonymous");
                 profilesMap[counterpartyPrincipal.toString()] = fullNameVal;
-                console.log("LoanList - Loaded profile for", counterpartyPrincipal.toString(), ":", fullNameVal);
               }
             } catch (err) {
-              console.log("LoanList - Could not load profile for", counterpartyPrincipal.toString());
               profilesMap[counterpartyPrincipal.toString()] = "Anonymous";
             }
           }
         }
       }
-      console.log("LoanList - Total loans loaded:", loansArr.length);
+      console.log('✅ LoanList: Successfully loaded', loansArr.length, 'loans');
       setLoans(loansArr);
       setProfiles(profilesMap);
     } catch (err) {
-      console.error("LoanList - Error loading loans:", err);
+      console.error("❌ LoanList - Error loading loans:", err);
     }
     setLoading(false);
   }
@@ -72,19 +70,25 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
   const filteredLoans = loans.filter(loan => {
     const principalStr = getPrincipal();
     const isBorrower = loan.borrower.toString() === principalStr;
-    
+
     // Role filter
     if (filterRole === "borrower" && !isBorrower) return false;
     if (filterRole === "lender" && isBorrower) return false;
-    
+
     // Status filter
     const isPending = loan.status === "PENDING" || loan.status === "AWAITING_FUNDING";
     const isCompleted = loan.status === "COMPLETED" || loan.status === "REPAID" || loan.status === "CLOSED";
-    const isActive = !isPending && !isCompleted;
-    
+    const isIncomplete = loan.status === "INCOMPLETE";
+    const isOverdue = loan.status === "OVERDUE";
+    const isDefaulted = loan.status === "DEFAULTED";
+    const isActive = !isPending && !isCompleted && !isIncomplete && !isOverdue && !isDefaulted;
+
     if (filterStatus === "all") return true;
     if (filterStatus === "pending") return isPending;
     if (filterStatus === "active") return isActive;
+    if (filterStatus === "incomplete") return isIncomplete;
+    if (filterStatus === "overdue") return isOverdue;
+    if (filterStatus === "defaulted") return isDefaulted;
     if (filterStatus === "completed") return isCompleted;
     return true;
   });
@@ -101,7 +105,7 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
 
   const formatCollateralType = (type) => {
     if (!type || type === "NONE") return "None";
-    
+
     // Convert from BUSINESS_ASSET to "Business Asset"
     return type
       .split('_')
@@ -110,17 +114,22 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
   };
 
   const getStatusColor = (status) => {
-    switch(status?.toUpperCase()) {
+    switch (status?.toUpperCase()) {
       case 'ACTIVE':
       case 'FUNDED':
         return { bg: 'rgba(110, 231, 183, 0.2)', color: '#6ee7b7', border: '#6ee7b7', shadow: '0 0 20px rgba(110, 231, 183, 0.6)' };
       case 'PENDING':
       case 'AWAITING_FUNDING':
         return { bg: 'rgba(251, 191, 36, 0.2)', color: '#fbbf24', border: '#fbbf24', shadow: '0 0 20px rgba(251, 191, 36, 0.6)' };
+      case 'INCOMPLETE':
+      case 'OVERDUE':
+        return { bg: 'rgba(251, 146, 60, 0.2)', color: '#fb923c', border: '#fb923c', shadow: '0 0 20px rgba(251, 146, 60, 0.6)' };
       case 'COMPLETED':
       case 'REPAID':
       case 'CLOSED':
         return { bg: 'rgba(96, 165, 250, 0.2)', color: '#60a5fa', border: '#60a5fa', shadow: '0 0 20px rgba(96, 165, 250, 0.6)' };
+      case 'DEFAULTED':
+        return { bg: 'rgba(239, 68, 68, 0.2)', color: '#ef4444', border: '#ef4444', shadow: '0 0 20px rgba(239, 68, 68, 0.6)' };
       default:
         return { bg: 'rgba(160, 174, 192, 0.15)', color: '#a0aec0', border: '#a0aec0', shadow: 'none' };
     }
@@ -128,11 +137,11 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
 
   return (
     <div style={{ padding: '20px' }}>
-      <div style={{ 
-        display: 'flex', 
+      <div style={{
+        display: 'flex',
         flexWrap: 'wrap',
-        justifyContent: 'space-between', 
-        alignItems: 'center', 
+        justifyContent: 'space-between',
+        alignItems: 'center',
         marginBottom: '20px',
         gap: '12px'
       }}>
@@ -141,7 +150,7 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
         </h3>
         <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
           {/* Role Filter */}
-          <select 
+          <select
             value={filterRole}
             onChange={(e) => setFilterRole(e.target.value)}
             style={{
@@ -166,9 +175,9 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
             <option value="borrower">🤝 As Borrower</option>
             <option value="lender">💰 As Lender</option>
           </select>
-          
+
           {/* Status Filter */}
-          <select 
+          <select
             value={filterStatus}
             onChange={(e) => setFilterStatus(e.target.value)}
             style={{
@@ -190,17 +199,20 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
             onMouseOut={(e) => e.target.style.borderColor = '#4a5568'}
           >
             <option value="all">All Status</option>
-            <option value="pending">Pending</option>
-            <option value="active">Active</option>
-            <option value="completed">Completed</option>
+            <option value="pending">⏳ Pending</option>
+            <option value="active">✅ Active</option>
+            <option value="incomplete">⚠️ Incomplete</option>
+            <option value="overdue">⏰ Overdue</option>
+            <option value="defaulted">❌ Defaulted</option>
+            <option value="completed">🎉 Completed</option>
           </select>
         </div>
       </div>
 
       {loading && (
-        <div style={{ 
-          textAlign: 'center', 
-          padding: '40px', 
+        <div style={{
+          textAlign: 'center',
+          padding: '40px',
           color: '#a0aec0',
           fontSize: '1rem'
         }}>
@@ -230,23 +242,23 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
           const statusColors = getStatusColor(ln.status);
           const interestRate = ln.interestRate ? formatInterestRate(ln.interestRate) : 'N/A';
           const duration = ln.duration ? `${ln.duration}d` : 'N/A';
-          
+
           // Determine if user is borrower or lender
           const principalStr = getPrincipal();
           const isBorrower = ln.borrower.toString() === principalStr;
-          const counterpartyPrincipal = isBorrower 
-            ? ln.lender?.[0]?.toString() 
+          const counterpartyPrincipal = isBorrower
+            ? ln.lender?.[0]?.toString()
             : ln.borrower.toString();
           const counterpartyName = counterpartyPrincipal ? profiles[counterpartyPrincipal] || "Loading..." : "N/A";
           const roleLabel = isBorrower ? "Lender" : "Borrower";
-          
+
           return (
-            <div 
-              key={ln.id.toString()} 
+            <div
+              key={ln.id.toString()}
               onClick={() => {
                 const currentHash = window.location.hash;
                 const targetHash = `#/loan/${ln.id.toString()}`;
-                
+
                 if (currentHash === targetHash) {
                   window.location.hash = "";
                   if (onViewDetails) onViewDetails(null);
@@ -261,7 +273,7 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
                 }
               }}
               style={{
-                background: isBorrower 
+                background: isBorrower
                   ? 'linear-gradient(135deg, #1e3a5f 0%, #2d3748 100%)'
                   : 'linear-gradient(135deg, #3d2e1f 0%, #2d3748 100%)',
                 border: '2px solid #4a5568',
@@ -273,7 +285,7 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
               onMouseOver={(e) => {
                 e.currentTarget.style.transform = 'translateY(-4px)';
                 e.currentTarget.style.borderColor = isBorrower ? '#6ee7b7' : '#fbbf24';
-                e.currentTarget.style.boxShadow = isBorrower 
+                e.currentTarget.style.boxShadow = isBorrower
                   ? '0 8px 20px rgba(110, 231, 183, 0.25)'
                   : '0 8px 20px rgba(251, 191, 36, 0.25)';
               }}
@@ -286,7 +298,7 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
 
               {/* Header */}
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-                <div style={{ 
+                <div style={{
                   display: "inline-block",
                   padding: "6px 12px",
                   backgroundColor: statusColors.bg,
@@ -306,15 +318,15 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
               <div style={{
                 marginBottom: '12px',
                 padding: '10px 14px',
-                background: isBorrower 
+                background: isBorrower
                   ? 'linear-gradient(135deg, rgba(110, 231, 183, 0.2) 0%, rgba(110, 231, 183, 0.1) 100%)'
                   : 'linear-gradient(135deg, rgba(251, 191, 36, 0.2) 0%, rgba(251, 191, 36, 0.1) 100%)',
                 borderRadius: '8px',
                 border: isBorrower ? '2px solid rgba(110, 231, 183, 0.4)' : '2px solid rgba(251, 191, 36, 0.4)',
                 textAlign: 'center'
               }}>
-                <div style={{ 
-                  fontSize: '0.95rem', 
+                <div style={{
+                  fontSize: '0.95rem',
                   color: isBorrower ? '#6ee7b7' : '#fbbf24',
                   fontWeight: '700',
                   letterSpacing: '0.5px'
@@ -349,24 +361,24 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
               </div>
 
               {/* Quick Info Grid */}
-              <div style={{ 
-                display: 'grid', 
-                gridTemplateColumns: 'repeat(3, 1fr)', 
+              <div style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(3, 1fr)',
                 gap: '12px',
                 marginBottom: '16px'
               }}>
-                <div style={{ 
-                  background: 'rgba(251, 191, 36, 0.1)', 
-                  padding: '12px', 
+                <div style={{
+                  background: 'rgba(251, 191, 36, 0.1)',
+                  padding: '12px',
                   borderRadius: '8px',
                   border: '1px solid rgba(251, 191, 36, 0.3)'
                 }}>
                   <div style={{ fontSize: '0.7rem', color: '#a0aec0', marginBottom: '4px' }}>💰 INTEREST RATE</div>
                   <div style={{ fontSize: '0.95rem', color: '#fbbf24', fontWeight: '700' }}>{interestRate}</div>
                 </div>
-                <div style={{ 
-                  background: 'rgba(96, 165, 250, 0.1)', 
-                  padding: '12px', 
+                <div style={{
+                  background: 'rgba(96, 165, 250, 0.1)',
+                  padding: '12px',
                   borderRadius: '8px',
                   border: '1px solid rgba(96, 165, 250, 0.3)'
                 }}>
@@ -375,9 +387,9 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
                     {ln.duration ? `${ln.duration} Days` : 'N/A'}
                   </div>
                 </div>
-                <div style={{ 
-                  background: 'rgba(160, 174, 192, 0.1)', 
-                  padding: '12px', 
+                <div style={{
+                  background: 'rgba(160, 174, 192, 0.1)',
+                  padding: '12px',
                   borderRadius: '8px',
                   border: '1px solid rgba(160, 174, 192, 0.3)'
                 }}>

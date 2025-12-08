@@ -3,6 +3,7 @@ import { HttpAgent } from "@dfinity/agent";
 import { AuthClient } from "@dfinity/auth-client";
 import { Ed25519KeyIdentity } from "@dfinity/identity";
 import { createActor, canisterId } from "declarations/loan_dapp_backend";
+import { AUTH } from "../config/constants";
 
 let authClient = null;
 let loanActor = null;
@@ -18,10 +19,10 @@ function isLocalEnv() {
 // Create a unique mock identity for each browser session
 function createMockIdentity() {
   if (mockIdentity) return mockIdentity;
-  
+
   // Check if we have a stored identity in sessionStorage
   const storedSeed = sessionStorage.getItem('mockIdentitySeed');
-  
+
   let seed;
   if (storedSeed) {
     // Use existing seed from this session
@@ -33,87 +34,91 @@ function createMockIdentity() {
     // Store it so refreshing keeps the same identity
     sessionStorage.setItem('mockIdentitySeed', JSON.stringify(Array.from(seed)));
   }
-  
+
   mockIdentity = Ed25519KeyIdentity.generate(seed);
   return mockIdentity;
 }
 
 export async function initActor() {
   const local = isLocalEnv();
-  console.log("🚀 initActor - Local environment:", local);
-  
+  const forceII = AUTH?.FORCE_II_ON_LOCAL === true;
+  const useMock = local && !forceII;
+
   let identity;
-  
-  if (local) {
+
+  if (useMock) {
     // LOCAL DEVELOPMENT: Use mock identity (no II needed)
     identity = createMockIdentity();
     principal = identity.getPrincipal().toString();
-    console.log("✅ LOCAL MODE - Mock identity:", principal);
   } else {
     // PRODUCTION: Use real Internet Identity
-    authClient = await AuthClient.create();
+    if (!authClient) {
+      authClient = await AuthClient.create();
+    }
     const isAuth = await authClient.isAuthenticated();
-    
+
     if (!isAuth) {
-      console.log("❌ Not authenticated");
       return { authenticated: false, authClient };
     }
-    
+
     identity = await authClient.getIdentity();
     principal = identity.getPrincipal().toString();
-    console.log("✅ PRODUCTION - Authenticated:", principal);
   }
 
   // Create agent
-  const host = local ? window.location.origin : "https://ic0.app";
+  // For local development the replica runs on 127.0.0.1:4943, NOT the vite dev server origin (3000)
+  const host = local ? "http://127.0.0.1:4943" : "https://ic0.app";
   const agent = new HttpAgent({ host, identity });
-  
+
   // Fetch root key for local development (disables certificate verification)
   if (local) {
     try {
       await agent.fetchRootKey();
-      console.log("✅ Root key fetched - certificate verification disabled");
     } catch (err) {
       console.error("❌ Failed to fetch root key:", err);
     }
   }
 
   // Create actor
+  console.log("🔧 Creating actor with canisterId:", canisterId);
+  console.log("🔧 Agent host:", host);
   loanActor = createActor(canisterId, { agent });
   window.loanActor = loanActor;
-  
-  console.log("✅ Actor initialized successfully");
-  console.log("📍 Canister ID:", canisterId);
-  
+
+  console.log("✅ Actor created successfully");
   return { authenticated: true, actor: loanActor, principal };
 }
 
 export async function login() {
   const local = isLocalEnv();
-  console.log("🔐 Login called - Local environment:", local);
-  
-  if (local) {
+  const forceII = AUTH?.FORCE_II_ON_LOCAL === true;
+  const useMock = local && !forceII;
+
+  if (useMock) {
     // LOCAL: Auto-login with mock identity (no popup)
-    console.log("✅ LOCAL MODE - Auto-login with mock identity");
     return await initActor();
   }
-  
-  // PRODUCTION: Show Internet Identity popup
-  console.log("🌐 PRODUCTION - Opening Internet Identity...");
+
+  // Internet Identity popup (local or production)
   authClient = authClient || await AuthClient.create();
-  const identityProvider = "https://identity.ic0.app/#authorize";
+  // Use local II when running against local replica; fall back to ic0 for prod
+  const localIiCanister = "bkyz2-fmaaa-aaaaa-qaaaq-cai";
+  const identityProvider = local
+    ? `http://bkyz2-fmaaa-aaaaa-qaaaq-cai.localhost:4943/`
+    : "https://identity.ic0.app/#authorize";
 
   return new Promise((resolve, reject) => {
     let settled = false;
     try {
       authClient.login({
         identityProvider,
+        // Explicitly set derivation origin for local development
+        derivationOrigin: local ? undefined : "https://identity.ic0.app",
         onSuccess: async () => {
           if (settled) return;
           settled = true;
           try {
             const res = await initActor();
-            console.log("✅ Login successful");
             resolve(res);
           } catch (e) {
             console.error("❌ Init actor failed:", e);
@@ -143,22 +148,22 @@ export async function logout() {
   principal = null;
 }
 
-export function getActor() { 
+export function getActor() {
   if (!loanActor) {
     throw new Error('Actor not initialized. Please sign in first.');
   }
-  return loanActor; 
+  return loanActor;
 }
 
-export function getPrincipal() { 
+export function getPrincipal() {
   if (!principal) {
     throw new Error('Principal not available. Please sign in first.');
   }
-  return principal; 
+  return principal;
 }
 
-export function getAuthClient() { 
-  return authClient; 
+export function getAuthClient() {
+  return authClient;
 }
 
 // Export for use in service layer

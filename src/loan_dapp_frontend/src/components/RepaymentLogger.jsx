@@ -35,8 +35,10 @@ const RepaymentLogger = ({ loanId, onRepaymentLogged, setToast }) => {
   const handleSubmit = async (e) => {
     e.preventDefault();
 
-    const actor = getActor();
-    if (!actor) {
+    let actor;
+    try {
+      actor = getActor();
+    } catch (err) {
       if (setToast) {
         setToast({ type: 'error', message: 'Please login first' });
       }
@@ -94,7 +96,7 @@ const RepaymentLogger = ({ loanId, onRepaymentLogged, setToast }) => {
       }
 
       const result = await actor.logRepayment(
-        Number(loanId), // Convert loanId to number
+        BigInt(loanId),
         BigInt(amountInSmallestUnit),
         formData.paymentMethod,
         evidenceUrlOpt, // optional url
@@ -265,7 +267,7 @@ const RepaymentLogger = ({ loanId, onRepaymentLogged, setToast }) => {
 
           <div style={{ marginBottom: 20 }}>
             <label style={{ display: 'block', marginBottom: 8, fontWeight: '600', color: 'white', fontSize: '0.95rem' }}>
-              📎 Evidence (Attach file and/or link) <span style={{ color: '#f87171' }}>*</span>
+              📎 Proof (Attach file and/or link) <span style={{ color: '#f87171' }}>*</span>
             </label>
             <div style={{ display: 'grid', gap: '10px' }}>
               {/* Hidden file input + explicit trigger button to avoid accidental opens */}
