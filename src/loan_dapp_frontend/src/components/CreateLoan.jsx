@@ -403,7 +403,7 @@ export default function CreateLoan({ onCreated }) {
               e.target.style.boxShadow = '0 4px 15px rgba(110, 231, 183, 0.3)';
             }}
           >
-            Continue to Your Information →
+            Continue →
           </button>
         </div>
       </>

@@ -116,6 +116,36 @@ actor app {
     }
   };
   
+  // Helper function to calculate maximum loan amount based on user history
+  private func getMaxLoanAmount(account: UserAccount) : Nat {
+    // Unverified users have strict limits
+    if (not account.identityVerified) {
+      return 5_000; // ₱5,000 max for unverified users
+    };
+    
+    // Verified users get progressive limits based on completed loans
+    switch (account.borrowerStats) {
+      case (?stats) {
+        if (stats.completedLoans == 0) {
+          return 15_000; // ₱15,000 for first loan (verified users)
+        };
+        if (stats.completedLoans < 3) {
+          return 50_000; // ₱50,000 after 1-2 completed loans
+        };
+        if (stats.completedLoans < 5) {
+          return 100_000; // ₱100,000 after 3-4 completed loans
+        };
+        if (stats.completedLoans < 10) {
+          return 250_000; // ₱250,000 after 5-9 completed loans
+        };
+        return 500_000; // ₱500,000 for very trusted users (10+ loans)
+      };
+      case null {
+        return 15_000; // Default for verified users with no stats
+      };
+    };
+  };
+  
   // Set the canister owner (can only be called once during initialization)
   public shared(msg) func initializeOwner() : async Bool {
     if (not Principal.equal(owner, Principal.fromText("aaaaa-aa"))) {
@@ -188,6 +218,34 @@ actor app {
 
   public shared(msg) func hasAccount() : async Bool {
     userManager.hasAccount(msg.caller)
+  };
+
+  // Get current loan limit for the user
+  public shared query(msg) func getMyLoanLimit() : async { maxAmount: Nat; isVerified: Bool; completedLoans: Nat; requiresCollateral: Bool } {
+    switch (userManager.getAccount(msg.caller)) {
+      case (?account) {
+        let maxAmount = getMaxLoanAmount(account);
+        let completedLoans = switch (account.borrowerStats) {
+          case (?stats) { stats.completedLoans };
+          case null { 0 };
+        };
+        {
+          maxAmount = maxAmount;
+          isVerified = account.identityVerified;
+          completedLoans = completedLoans;
+          requiresCollateral = not account.identityVerified;
+        }
+      };
+      case null {
+        // New user defaults
+        {
+          maxAmount = 5_000;
+          isVerified = false;
+          completedLoans = 0;
+          requiresCollateral = true;
+        }
+      };
+    }
   };
 
   public shared(msg) func updateBorrowerProfile(
@@ -298,6 +356,41 @@ actor app {
     
     // Auto-create account if needed
     userManager.autoCreateAccount(borrower, now());
+    
+    // PHASE 1 SECURITY: Check loan limits based on user history
+    switch (userManager.getAccount(borrower)) {
+      case (?account) {
+        let maxAmount = getMaxLoanAmount(account);
+        if (amount > maxAmount) {
+          if (not account.identityVerified) {
+            return "ERROR:Unverified users can borrow up to ₱5,000. Please verify your identity to increase your limit.";
+          } else {
+            switch (account.borrowerStats) {
+              case (?stats) {
+                return "ERROR:Your current loan limit is ₱" # Nat.toText(maxAmount) # ". Complete " # Nat.toText(3 - stats.completedLoans) # " more loan(s) to unlock higher limits.";
+              };
+              case null {
+                return "ERROR:Your current loan limit is ₱" # Nat.toText(maxAmount) # ". Complete more loans to unlock higher limits.";
+              };
+            };
+          };
+        };
+        
+        // PHASE 1 SECURITY: Require collateral for unverified users
+        if (not account.identityVerified and collateralType == Types.COLLATERAL_NONE) {
+          return "ERROR:Unverified users must provide collateral. Please verify your identity for unsecured loans.";
+        };
+      };
+      case null {
+        // New user - apply strictest limits
+        if (amount > 5_000) {
+          return "ERROR:New users can borrow up to ₱5,000 for their first loan.";
+        };
+        if (collateralType == Types.COLLATERAL_NONE) {
+          return "ERROR:New users must provide collateral. Please verify your identity for unsecured loans.";
+        };
+      };
+    };
     
     // Create loan and get contract ID
     let (_loanId, contractId) = loanManager.createLoan(
