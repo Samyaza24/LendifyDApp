@@ -184,15 +184,15 @@ actor app {
         if (Principal.equal(msg.caller, userId)) {
           return ?account;
         };
-        // If querying someone else's account, return limited public info only
-        // (for displaying names in loan lists, etc.)
+        // If querying someone else's account, return limited public info
+        // Show credit score for lenders to make informed decisions
         ?{
           id = account.id;
           name = account.name;
           email = ""; // Hide email
           createdAt = account.createdAt;
           isVerified = account.isVerified;
-          creditScore = 0; // Hide credit score
+          creditScore = account.creditScore; // Show credit score (public for lending decisions)
           totalBorrowed = 0; // Hide financial data
           totalLent = 0;
           activeLoans = 0;
@@ -684,6 +684,7 @@ actor app {
     Array.filter<Loan>(allLoans, func(loan: Loan) : Bool {
       loan.status == Types.STATUS_PENDING or
       Principal.equal(msg.caller, loan.borrower) or
+      Principal.equal(msg.caller, loan.targetLender) or
       isLender(msg.caller, loan.lender)
     })
   };

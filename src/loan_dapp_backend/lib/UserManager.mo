@@ -282,8 +282,8 @@ module {
           // Calculate credit score dynamically
           var creditScore = 500; // Base score
           if (idVerified) { creditScore += 100 };
-          if (income > 2000000) { creditScore += 100 }  // >20k income
-          else if (income > 1000000) { creditScore += 50 };  // >10k income
+          if (income > 20000) { creditScore += 100 }  // >₱20k income
+          else if (income > 10000) { creditScore += 50 };  // >₱10k income
           if (employment == "Full-time") { creditScore += 100 }
           else if (employment == "Part-time" or employment == "Self-employed") { creditScore += 50 };
 

@@ -66,7 +66,7 @@ export default function CreateLoan({ onCreated }) {
             setFullName(fullNameVal);
             setPhoneNumber(profile.phoneNumber && profile.phoneNumber.length > 0 ? profile.phoneNumber[0] : "");
             setEmploymentStatus(profile.employmentStatus && profile.employmentStatus.length > 0 ? profile.employmentStatus[0] : "");
-            const incomeValue = profile.monthlyIncome && profile.monthlyIncome.length > 0 ? (Number(profile.monthlyIncome[0]) / 100).toString() : "";
+            const incomeValue = profile.monthlyIncome && profile.monthlyIncome.length > 0 ? Number(profile.monthlyIncome[0]).toString() : "";
             setMonthlyIncome(incomeValue);
             setDisplayMonthlyIncome(incomeValue ? formatNumberWithCommas(incomeValue) : "");
             setBankAccount(profile.bankAccount && profile.bankAccount.length > 0 ? profile.bankAccount[0] : "");
@@ -169,7 +169,7 @@ export default function CreateLoan({ onCreated }) {
       const currentPrincipal = getPrincipal();
 
       // First, save/update user profile
-      const monthlyIncomeInCents = Math.round(parseFloat(monthlyIncome) * 100);
+      const monthlyIncomeInPesos = Math.round(parseFloat(monthlyIncome));
       const maskedBank = bankAccount && bankAccount.trim().length > 0
         ? `****${bankAccount.trim().slice(-4)}`
         : "";
@@ -178,7 +178,7 @@ export default function CreateLoan({ onCreated }) {
         fullName,
         phoneNumber,
         employmentStatus,
-        BigInt(monthlyIncomeInCents),
+        BigInt(monthlyIncomeInPesos),
         maskedBank,
         identityVerified
       );
@@ -186,30 +186,36 @@ export default function CreateLoan({ onCreated }) {
       // Update the hasExistingProfile flag so it skips this step next time
       setHasExistingProfile(true);
 
-      const amountInCents = Math.round(parseFloat(amount) * 100);
+      const amountInPesos = Math.round(parseFloat(amount));
       const rateInBasisPoints = Math.round(parseFloat(interestRate) * 100);
       const durationInDays = parseInt(duration);
-      const collateralInCents = collateralType !== "NONE" ? Math.round(parseFloat(collateralAmount) * 100) : 0;
+      const collateralInPesos = collateralType !== "NONE" ? Math.round(parseFloat(collateralAmount)) : 0;
 
       // Import Principal from @dfinity/principal
       const { Principal } = await import('@dfinity/principal');
       const lenderPrincipalId = Principal.fromText(lenderPrincipal);
 
       console.log('📤 CreateLoan: Sending loan request to lender:', lenderPrincipal);
-      console.log('📤 CreateLoan: Amount:', amountInCents, 'Rate:', rateInBasisPoints, 'Duration:', durationInDays);
+      console.log('📤 CreateLoan: Amount:', amountInPesos, 'Rate:', rateInBasisPoints, 'Duration:', durationInDays);
 
       const contractId = await actor.createLoanRequest(
-        amountInCents,
+        amountInPesos,
         rateInBasisPoints,
         durationInDays,
         "", // Empty purpose for privacy
         collateralType,
-        collateralInCents,
+        collateralInPesos,
         lenderPrincipalId  // Send directly to specified lender
       );
 
       console.log('✅ CreateLoan: Loan created with contractId:', contractId);
       console.log('👤 CreateLoan: My principal (borrower):', currentPrincipal);
+
+      // Check if backend returned an error
+      if (contractId.startsWith("ERROR:")) {
+        const errorMsg = contractId.substring(6); // Remove "ERROR:" prefix
+        throw new Error(errorMsg);
+      }
 
       // Extract loan ID from contract ID (format: LOAN_{id}_{borrower})
       setLoanId(contractId);

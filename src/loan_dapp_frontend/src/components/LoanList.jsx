@@ -93,8 +93,8 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
     return true;
   });
 
-  const formatCurrency = (amountInCents) => {
-    const amount = Number(amountInCents) / 100;
+  const formatCurrency = (amountInPesos) => {
+    const amount = Number(amountInPesos);
     return `₱${amount.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   };
 

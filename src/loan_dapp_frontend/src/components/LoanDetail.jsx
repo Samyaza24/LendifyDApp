@@ -290,8 +290,8 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
   const isBorrower = currentUser === (borrower ? borrower.toString() : '');
   const canSign = (isLender || isBorrower) && !currentUserSigned;
 
-  const formatCurrency = (amountInCents) => {
-    const amount = Number(amountInCents) / 100;
+  const formatCurrency = (amountInPesos) => {
+    const amount = Number(amountInPesos);
     return `₱${amount.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   };
 

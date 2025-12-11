@@ -55,7 +55,7 @@ export default function Profile({ refreshFlag }) {
         setIsNameLocked(!!(fullNameVal && String(fullNameVal).trim().length > 0));
         setPhoneNumber(phoneVal || "");
         setEmploymentStatus(employmentVal || "");
-        const incomeNumberStr = incomeVal ? (Number(incomeVal) / 100).toString() : "";
+        const incomeNumberStr = incomeVal ? Number(incomeVal).toString() : "";
         setMonthlyIncome(incomeNumberStr);
         setDisplayMonthlyIncome(incomeNumberStr ? formatNumberWithCommas(incomeNumberStr) : "");
         setBankAccount(bankVal || "");
@@ -129,8 +129,8 @@ export default function Profile({ refreshFlag }) {
     }
   };
 
-  const formatCurrency = (amountInCents) => {
-    const amount = Number(amountInCents) / 100;
+  const formatCurrency = (amountInPesos) => {
+    const amount = Number(amountInPesos);
     return `₱${amount.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   };
 

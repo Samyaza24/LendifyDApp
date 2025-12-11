@@ -198,8 +198,8 @@ export default function LoanRequests({ onLoanFunded }) {
     }
   };
 
-  const formatCurrency = (amountInCents) => {
-    const amount = Number(amountInCents) / 100;
+  const formatCurrency = (amountInPesos) => {
+    const amount = Number(amountInPesos);
     return `₱${amount.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   };
 
@@ -235,7 +235,7 @@ export default function LoanRequests({ onLoanFunded }) {
   };
 
   const calculateReturn = (loan) => {
-    const principal = Number(loan.amount) / 100;
+    const principal = Number(loan.amount);
     const rate = Number(loan.interestRate) / 100 / 100; // Convert basis points to decimal
     const days = Number(loan.duration);
     return principal * rate * (days / 365);
@@ -1053,7 +1053,7 @@ export default function LoanRequests({ onLoanFunded }) {
                 }}>
                   <div style={{ fontSize: "0.75rem", color: "#a0aec0" }}>ROI</div>
                   <div style={{ fontSize: "1.2rem", color: "#6ee7b7", fontWeight: "700" }}>
-                    {((calculateReturn(loan) / (Number(loan.amount) / 100)) * 100).toFixed(1)}%
+                    {((calculateReturn(loan) / Number(loan.amount)) * 100).toFixed(1)}%
                   </div>
                 </div>
               </div>
@@ -1230,7 +1230,7 @@ export default function LoanRequests({ onLoanFunded }) {
                   {formatCurrency(selectedLoan.amount)}
                 </div>
                 <div style={{ color: "#fbbf24", fontSize: "1.1rem", fontWeight: "600" }}>
-                  Expected Return: +{formatCurrency(Math.round(calculateReturn(selectedLoan) * 100))} ({((calculateReturn(selectedLoan) / (Number(selectedLoan.amount) / 100)) * 100).toFixed(1)}% ROI)
+                  Expected Return: +{formatCurrency(Math.round(calculateReturn(selectedLoan)))} ({((calculateReturn(selectedLoan) / Number(selectedLoan.amount)) * 100).toFixed(1)}% ROI)
                 </div>
               </div>
 

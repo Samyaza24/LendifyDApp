@@ -46,7 +46,7 @@ export default function SmartContractStatus({ loanId, loan }) {
   };
 
   const formatCurrency = (amount) => {
-    const num = Number(amount) / 100;
+    const num = Number(amount);
     return `₱${num.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   };
 
@@ -65,7 +65,7 @@ export default function SmartContractStatus({ loanId, loan }) {
     // Generate a hash-like representation for display
     const baseAddress = `0x${escrowAddress.replace('escrow_', '')}`;
     const paddedAddress = baseAddress.padEnd(42, Math.random().toString(36).substring(2));
-    
+
     // Truncate to show first 6 and last 4 characters (standard format)
     if (paddedAddress.length > 10) {
       return `${paddedAddress.substring(0, 6)}...${paddedAddress.substring(paddedAddress.length - 4)}`;
@@ -105,7 +105,7 @@ export default function SmartContractStatus({ loanId, loan }) {
 
   const formatActionDetails = (details) => {
     let formattedDetails = details;
-    
+
     // Format amount with currency
     const amountMatch = formattedDetails.match(/[Aa]mount:\s*(\d+)/);
     if (amountMatch) {
@@ -113,7 +113,7 @@ export default function SmartContractStatus({ loanId, loan }) {
       const formattedAmount = formatCurrency(amount);
       formattedDetails = formattedDetails.replace(/[Aa]mount:\s*\d+/, `Amount: ${formattedAmount}`);
     }
-    
+
     // Format Due timestamp to readable date
     const dueMatch = formattedDetails.match(/Due:\s*(\d+)/);
     if (dueMatch) {
@@ -121,7 +121,7 @@ export default function SmartContractStatus({ loanId, loan }) {
       const formattedDate = formatTimestamp(timestamp);
       formattedDetails = formattedDetails.replace(/Due:\s*\d+/, `Due: ${formattedDate}`);
     }
-    
+
     return formattedDetails;
   };
 
@@ -201,11 +201,11 @@ export default function SmartContractStatus({ loanId, loan }) {
             </div>
             <div style={{ background: "rgba(255,255,255,0.05)", padding: "12px", borderRadius: "8px", border: "1px solid #4a5568" }}>
               <div style={{ color: "#a0aec0", fontSize: "0.8rem", marginBottom: "6px" }}>Vault Contract ID</div>
-              <code 
+              <code
                 onClick={() => copyToClipboard(collateralStatus.escrowAddress, 'Vault Contract ID')}
-                style={{ 
-                  backgroundColor: "rgba(96, 165, 250, 0.2)", 
-                  padding: "6px 10px", 
+                style={{
+                  backgroundColor: "rgba(96, 165, 250, 0.2)",
+                  padding: "6px 10px",
                   borderRadius: "6px",
                   cursor: "pointer",
                   fontFamily: "monospace",
@@ -230,11 +230,11 @@ export default function SmartContractStatus({ loanId, loan }) {
               </code>
             </div>
           </div>
-          <div style={{ 
-            fontSize: "0.95rem", 
-            color: "white", 
-            padding: "12px", 
-            background: "rgba(255,255,255,0.05)", 
+          <div style={{
+            fontSize: "0.95rem",
+            color: "white",
+            padding: "12px",
+            background: "rgba(255,255,255,0.05)",
             borderRadius: "8px",
             border: "1px solid #4a5568"
           }}>
@@ -265,7 +265,7 @@ export default function SmartContractStatus({ loanId, loan }) {
               <div style={{ fontWeight: "600", color: "white", fontSize: "0.9rem" }}>{formatTimestamp(repaymentSchedule.nextDueDate)}</div>
             </div>
           </div>
-            
+
           {repaymentSchedule.installments && repaymentSchedule.installments.length > 0 && (
             <div style={{ marginTop: "12px" }}>
               <div style={{ fontSize: "0.9rem", color: "#a0aec0", marginBottom: "12px", fontWeight: "600" }}>Installments:</div>
@@ -273,11 +273,11 @@ export default function SmartContractStatus({ loanId, loan }) {
                 <div key={index} style={{
                   padding: "12px 16px",
                   margin: "8px 0",
-                  background: installment.isPaid 
-                    ? "rgba(110, 231, 183, 0.1)" 
-                    : installment.isOverdue 
-                    ? "rgba(248, 113, 113, 0.1)" 
-                    : "rgba(96, 165, 250, 0.1)",
+                  background: installment.isPaid
+                    ? "rgba(110, 231, 183, 0.1)"
+                    : installment.isOverdue
+                      ? "rgba(248, 113, 113, 0.1)"
+                      : "rgba(96, 165, 250, 0.1)",
                   border: `2px solid ${installment.isPaid ? "#6ee7b7" : installment.isOverdue ? "#f87171" : "#60a5fa"}`,
                   borderRadius: "8px",
                   fontSize: "0.9rem"
@@ -286,11 +286,11 @@ export default function SmartContractStatus({ loanId, loan }) {
                     <span style={{ fontWeight: "700", color: "#a0aec0" }}>#{index + 1}</span>
                     <span style={{ fontWeight: "700", color: "#6ee7b7", fontSize: "1rem" }}>{formatCurrency(installment.amount)}</span>
                     <span style={{ color: "#cbd5e0", fontSize: "0.85em" }}>{formatTimestamp(installment.dueDate)}</span>
-                    <span style={{ 
+                    <span style={{
                       fontWeight: "700",
                       color: installment.isPaid ? "#6ee7b7" : installment.isOverdue ? "#f87171" : "#60a5fa"
                     }}>
-                      {installment.isPaid ? "✅ Paid" : 
+                      {installment.isPaid ? "✅ Paid" :
                         installment.isOverdue ? "❌ Overdue" : "⏳ Pending"}
                     </span>
                   </div>
@@ -307,11 +307,11 @@ export default function SmartContractStatus({ loanId, loan }) {
       )}
 
       {/* Smart Contract Features Info */}
-      <div style={{ 
-        padding: "20px", 
+      <div style={{
+        padding: "20px",
         background: "linear-gradient(135deg, rgba(110, 231, 183, 0.15) 0%, rgba(16, 185, 129, 0.1) 100%)",
         border: "2px solid #6ee7b7",
-        borderRadius: "12px", 
+        borderRadius: "12px",
         fontSize: "0.95rem",
         color: "white"
       }}>

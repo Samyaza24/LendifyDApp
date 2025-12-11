@@ -72,8 +72,8 @@ const RepaymentLogger = ({ loanId, onRepaymentLogged, setToast }) => {
 
     setLoading(true);
     try {
-      // Convert amount to smallest unit (assuming 2 decimal places)
-      const amountInSmallestUnit = Math.floor(parseFloat(formData.amount) * 100);
+      // Use whole pesos (no conversion needed)
+      const amountInPesos = Math.floor(parseFloat(formData.amount));
 
       // Prepare optional evidence fields
       let evidenceUrlOpt = hasLink ? [linkTrimmed] : [];
@@ -97,7 +97,7 @@ const RepaymentLogger = ({ loanId, onRepaymentLogged, setToast }) => {
 
       const result = await actor.logRepayment(
         BigInt(loanId),
-        BigInt(amountInSmallestUnit),
+        BigInt(amountInPesos),
         formData.paymentMethod,
         evidenceUrlOpt, // optional url
         evidenceHashOpt, // optional hash if file attached
