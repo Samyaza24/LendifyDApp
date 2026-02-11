@@ -1,4 +1,4 @@
-# TUP Pondo Manager DApp
+# Lendify DApp
 
 A decentralized loan management system built on the Internet Computer. This app lets users create, manage, and repay loans with smart contract escrow, TOTP-based two-factor authentication, and Internet Identity login.
 
