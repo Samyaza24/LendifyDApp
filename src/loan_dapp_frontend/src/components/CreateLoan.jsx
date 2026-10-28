@@ -179,8 +179,7 @@ export default function CreateLoan({ onCreated }) {
         phoneNumber,
         employmentStatus,
         BigInt(monthlyIncomeInPesos),
-        maskedBank,
-        identityVerified
+        maskedBank
       );
 
       // Update the hasExistingProfile flag so it skips this step next time

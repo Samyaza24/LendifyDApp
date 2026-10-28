@@ -160,6 +160,8 @@ module {
     ) : Bool {
       switch (repaymentLogs.get(repaymentId)) {
         case (?log) {
+          // Only pending repayments can be disputed; confirmed ones are final
+          if (log.status != Types.REPAYMENT_STATUS_PENDING) { return false };
           let updatedLog : RepaymentLog = {
             id = log.id;
             loanId = log.loanId;

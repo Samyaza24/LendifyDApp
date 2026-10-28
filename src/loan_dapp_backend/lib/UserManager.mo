@@ -273,46 +273,35 @@ module {
       phone: Text,
       employment: Text,
       income: Nat,
-      bankAcct: Text,
-      idVerified: Bool
+      bankAcct: Text
     ) : Bool {
       var index = 0;
       for (user in users.vals()) {
         if (Principal.equal(user.id, userId)) {
-          // Calculate credit score dynamically
-          var creditScore = 500; // Base score
-          if (idVerified) { creditScore += 100 };
-          if (income > 20000) { creditScore += 100 }  // >₱20k income
-          else if (income > 10000) { creditScore += 50 };  // >₱10k income
-          if (employment == "Full-time") { creditScore += 100 }
-          else if (employment == "Part-time" or employment == "Self-employed") { creditScore += 50 };
-
+          // creditScore and identityVerified are system-managed and must not be
+          // overwritten by self-reported profile data.
           let updatedUser : UserAccount = {
-            id = user.id;
-            name = user.name;
-            email = user.email;
-            createdAt = user.createdAt;
-            isVerified = user.isVerified;
-            creditScore = creditScore;
-            totalBorrowed = user.totalBorrowed;
-            totalLent = user.totalLent;
-            activeLoans = user.activeLoans;
+            user with
             fullName = ?fullNameVal;
             phoneNumber = ?phone;
-            address = user.address;
             employmentStatus = ?employment;
             monthlyIncome = ?income;
             bankAccount = ?bankAcct;
-            identityVerified = idVerified;
-            allowPublicListing = user.allowPublicListing;
-            shareFinancialDetails = user.shareFinancialDetails;
-            borrowerStats = user.borrowerStats;
-            lenderStats = user.lenderStats;
-            badges = user.badges;
-            hasDefaulted = user.hasDefaulted;
-            defaultedLoans = user.defaultedLoans;
           };
           users.put(index, updatedUser);
+          return true;
+        };
+        index += 1;
+      };
+      false
+    };
+
+    // Admin-only (enforced by the caller in main.mo): set identity verification flag
+    public func setIdentityVerified(userId: Principal, verified: Bool) : Bool {
+      var index = 0;
+      for (user in users.vals()) {
+        if (Principal.equal(user.id, userId)) {
+          users.put(index, { user with identityVerified = verified });
           return true;
         };
         index += 1;

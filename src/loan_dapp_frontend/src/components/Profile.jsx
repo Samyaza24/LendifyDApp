@@ -112,8 +112,7 @@ export default function Profile({ refreshFlag }) {
         phoneNumber || "",
         employmentStatus || "",
         BigInt(monthlyIncomeInCents),
-        maskedBank,
-        identityVerified
+        maskedBank
       );
 
       setToast({ message: "Profile updated successfully!", type: "success" });

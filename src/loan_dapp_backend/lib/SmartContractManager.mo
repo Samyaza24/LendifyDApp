@@ -27,6 +27,11 @@ module {
         return false;
       };
 
+      // One escrow per loan
+      for (existing in escrows.vals()) {
+        if (existing.loanId == loan.id) { return false };
+      };
+
       let escrow : CollateralEscrow = {
         loanId = loan.id;
         collateralType = loan.collateralType;
@@ -58,7 +63,12 @@ module {
 
       let totalAmount = loan.amount + ((loan.amount * loan.interestRate) / 10000 * loan.duration / 365);
       let installmentAmount = totalAmount;
-      let dueDate = loan.createdAt + (loan.duration * 24 * 60 * 60 * 1000000000);
+      // Term starts when the loan is funded, not when it was requested
+      let termStart : Timestamp = switch (loan.fundedAt) {
+        case (?t) { t };
+        case null { now };
+      };
+      let dueDate = termStart + (loan.duration * 24 * 60 * 60 * 1000000000);
 
       let installment : RepaymentInstallment = {
         installmentNumber = 1;
@@ -120,7 +130,7 @@ module {
               let penaltyAmount = (schedule.totalAmount * penaltyRate * Int.abs(daysPastDue)) / 10000;
 
               // Check if loan is fully paid - mark as COMPLETED
-              let remainingAmount = loan.amount - loan.totalRepaid;
+              let remainingAmount : Nat = if (loan.totalRepaid >= loan.amount) { 0 } else { loan.amount - loan.totalRepaid };
               if (remainingAmount == 0) {
                 ignore updateLoanStatus(schedule.loanId, Types.STATUS_COMPLETED);
               }
@@ -162,8 +172,9 @@ module {
       while (i < schedules.size()) {
         let schedule = schedules.get(i);
         if (schedule.loanId == loanId) {
-          let daysPastDue = (now - schedule.nextDueDate) / (24 * 60 * 60 * 1000000000);
-          if (Int.abs(daysPastDue) >= 7) {
+          // Signed arithmetic: a negative value means the loan is not yet due
+          let nanosPastDue : Int = now - schedule.nextDueDate;
+          if (nanosPastDue >= 7 * 24 * 60 * 60 * 1000000000) {
             canLiquidate := true;
           };
         };
@@ -205,6 +216,28 @@ module {
         j += 1;
       };
 
+      false
+    };
+
+    // Release locked collateral back to the borrower once the loan is repaid
+    public func releaseCollateral(loanId: LoanId, now: Timestamp) : Bool {
+      var j = 0;
+      while (j < escrows.size()) {
+        let escrow = escrows.get(j);
+        if (escrow.loanId == loanId and escrow.isLocked) {
+          escrows.put(j, { escrow with isLocked = false; releaseCondition = Types.RELEASE_LOAN_REPAID });
+          contractActions.add({
+            loanId = loanId;
+            actionType = Types.ACTION_RELEASE_FUNDS;
+            executedAt = now;
+            executedBy = "SYSTEM";
+            details = "Collateral released: loan repaid. Type: " # escrow.collateralType # " Amount: " # Nat.toText(escrow.collateralAmount);
+            success = true;
+          });
+          return true;
+        };
+        j += 1;
+      };
       false
     };
 

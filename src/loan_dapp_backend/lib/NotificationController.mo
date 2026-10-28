@@ -66,9 +66,10 @@ module {
     };
 
     // Mark notification as read
-    public func markAsRead(notifId: Text) : Bool {
+    public func markAsRead(notifId: Text, caller: Principal) : Bool {
       switch (notifications.get(notifId)) {
         case (?notif) {
+          if (not Principal.equal(notif.userId, caller)) { return false };
           let updated : Notification = {
             id = notif.id;
             userId = notif.userId;
