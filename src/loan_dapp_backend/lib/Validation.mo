@@ -144,6 +144,38 @@ module {
     null
   };
 
+  // Generic text limits for free-form fields (bounds stored state per call)
+  public let MAX_SHORT_TEXT : Nat = 200;   // methods, kinds, hashes, employment, bank
+  public let MAX_LONG_TEXT : Nat = 2_000;  // notes, reasons, payloads, signatures
+  public let MAX_URL_LENGTH : Nat = 2_048;
+  public let MAX_TOTP_SECRET_LENGTH : Nat = 128;
+  public let MAX_BACKUP_CODES : Nat = 20;
+  public let MAX_TOTP_SKEW : Nat = 2;
+
+  // Reject text longer than max (size is in characters)
+  public func checkTextLength(label_ : Text, value : Text, max : Nat) : ?ValidationError {
+    if (Text.size(value) > max) {
+      return ?(label_ # " cannot exceed " # Nat.toText(max) # " characters");
+    };
+    null
+  };
+
+  // Optional evidence URL: http(s) only, bounded length, no whitespace
+  public func validateEvidenceUrl(url : Text) : ?ValidationError {
+    if (Text.size(url) > MAX_URL_LENGTH) {
+      return ?("Evidence URL cannot exceed " # Nat.toText(MAX_URL_LENGTH) # " characters");
+    };
+    if (not (Text.startsWith(url, #text "https://") or Text.startsWith(url, #text "http://"))) {
+      return ?("Evidence URL must start with http:// or https://");
+    };
+    for (c in Text.toIter(url)) {
+      if (c == ' ' or c == '\n' or c == '\r' or c == '\t') {
+        return ?("Evidence URL cannot contain whitespace");
+      };
+    };
+    null
+  };
+
   // Comprehensive loan validation
   public func validateLoanRequest(
     amount : Nat,

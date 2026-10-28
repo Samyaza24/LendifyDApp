@@ -7,6 +7,7 @@ import Nat "mo:base/Nat";
 import Hash "mo:base/Hash";
 import Iter "mo:base/Iter";
 import Buffer "mo:base/Buffer";
+import Option "mo:base/Option";
 import Types "./Types";
 
 module {
@@ -23,9 +24,21 @@ module {
 
     // Generate unique repayment ID
     private func generateRepaymentId(loanId: LoanId, _borrower: Principal, _timestamp: Timestamp) : Text {
+      // Skip any ID already in use so a lost counter can never overwrite a
+      // (possibly CONFIRMED) repayment record
       nextRepaymentId += 1;
-      // Simple incrementing ID - in production could add hash for extra security
-      "REPAY-" # Nat.toText(loanId) # "-" # Nat.toText(nextRepaymentId);
+      var id = "REPAY-" # Nat.toText(loanId) # "-" # Nat.toText(nextRepaymentId);
+      while (Option.isSome(repaymentLogs.get(id))) {
+        nextRepaymentId += 1;
+        id := "REPAY-" # Nat.toText(loanId) # "-" # Nat.toText(nextRepaymentId);
+      };
+      id
+    };
+
+    public func getNextId() : Nat { nextRepaymentId };
+
+    public func setNextId(n: Nat) {
+      if (n > nextRepaymentId) { nextRepaymentId := n };
     };
 
     // Borrower logs a repayment

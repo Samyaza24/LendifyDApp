@@ -1,24 +1,20 @@
-// lib/RateLimiter.mo - Rate limiting module (simplified fixed-window algorithm)
-// 
-// KNOWN LIMITATION: This uses a fixed-window algorithm which has a timing vulnerability.
-// An attacker can make maxRequests at the end of one window and maxRequests at the 
-// start of the next window, effectively bypassing the limit briefly.
-// 
-// For production financial applications, implement a proper sliding window algorithm
-// or token bucket algorithm with more sophisticated tracking.
+// lib/RateLimiter.mo - Rate limiting module (fixed-window counter)
 //
-import Time "mo:base/Time";
+// Each (principal, action) key gets a window that starts at its first request.
+// Requests inside the window increment the counter until maxRequests; once the
+// window has elapsed the counter resets. Rejected requests never extend a window.
+//
+// KNOWN LIMITATION: a fixed window allows up to 2x maxRequests across a window
+// boundary. Acceptable for the current limits; use a token bucket if tighter
+// guarantees are needed.
 import Principal "mo:base/Principal";
 import HashMap "mo:base/HashMap";
-import Hash "mo:base/Hash";
-import Nat "mo:base/Nat";
-import Int "mo:base/Int";
 import Text "mo:base/Text";
+import Iter "mo:base/Iter";
 import Buffer "mo:base/Buffer";
 
 module {
   type Timestamp = Int;
-  type UserId = Principal;
 
   // Rate limit configuration
   public type RateLimitConfig = {
@@ -42,87 +38,84 @@ module {
     windowNanos = 3_600_000_000_000;
   };
 
-  // Request log entry (using Buffer for simplicity)
-  type RequestLog = {
-    lastRequest : Timestamp;
+  // Generic limit for state-changing calls on existing loans (events, signatures, funding)
+  public let ACTION_LIMIT : RateLimitConfig = {
+    maxRequests = 60; // 60 actions per hour
+    windowNanos = 3_600_000_000_000;
+  };
+
+  // Per-key window state. Public so it can be held in stable memory.
+  public type RequestLog = {
+    windowStart : Timestamp;
     count : Nat;
   };
 
+  // Entries older than this are dropped when the table grows large
+  let MAX_WINDOW_NANOS : Int = 86_400_000_000_000; // 24 hours
+  let EVICT_THRESHOLD : Nat = 5_000;
+
   public class RateLimiter() {
-    // Store request logs per user per action
     let requestLogs = HashMap.HashMap<Text, RequestLog>(10, Text.equal, Text.hash);
 
-    // Generate key for user + action
     func makeKey(principal : Principal, action : Text) : Text {
       Principal.toText(principal) # ":" # action
     };
 
-    // Check and record request (simplified sliding window)
+    // Remove expired entries so the table cannot grow without bound
+    func evictExpired(now : Timestamp) {
+      let expired = Buffer.Buffer<Text>(0);
+      for ((key, log) in requestLogs.entries()) {
+        if (now - log.windowStart >= MAX_WINDOW_NANOS) { expired.add(key) };
+      };
+      for (key in expired.vals()) { requestLogs.delete(key) };
+    };
+
+    // Check and record a request. Returns false when the limit is exceeded.
     public func checkLimit(principal : Principal, action : Text, config : RateLimitConfig, now : Timestamp) : Bool {
+      if (requestLogs.size() > EVICT_THRESHOLD) { evictExpired(now) };
+
       let key = makeKey(principal, action);
-      
       switch (requestLogs.get(key)) {
         case null {
-          // First request from this user for this action
-          let log : RequestLog = {
-            lastRequest = now;
-            count = 1;
-          };
-          requestLogs.put(key, log);
+          requestLogs.put(key, { windowStart = now; count = 1 });
           true
         };
         case (?log) {
-          let windowStart = now - config.windowNanos;
-          
-          // If last request was outside window, reset counter
-          if (log.lastRequest < windowStart) {
-            let newLog : RequestLog = {
-              lastRequest = now;
-              count = 1;
-            };
-            requestLogs.put(key, newLog);
+          if (now - log.windowStart >= config.windowNanos) {
+            // Window elapsed: start a new one
+            requestLogs.put(key, { windowStart = now; count = 1 });
+            true
+          } else if (log.count < config.maxRequests) {
+            requestLogs.put(key, { windowStart = log.windowStart; count = log.count + 1 });
             true
           } else {
-            // Within window, check if under limit
-            if (log.count < config.maxRequests) {
-              let newLog : RequestLog = {
-                lastRequest = now;
-                count = log.count + 1;
-              };
-              requestLogs.put(key, newLog);
-              true
-            } else {
-              false // Rate limit exceeded
-            }
-          };
+            false
+          }
         };
       };
     };
 
     // Get remaining requests in current window
     public func getRemainingRequests(principal : Principal, action : Text, config : RateLimitConfig, now : Timestamp) : Nat {
-      let key = makeKey(principal, action);
-      
-      switch (requestLogs.get(key)) {
-        case null {
-          config.maxRequests
-        };
+      switch (requestLogs.get(makeKey(principal, action))) {
+        case null { config.maxRequests };
         case (?log) {
-          let windowStart = now - config.windowNanos;
-          
-          // If last request was outside window, full quota available
-          if (log.lastRequest < windowStart) {
-            config.maxRequests
+          if (now - log.windowStart >= config.windowNanos or log.count >= config.maxRequests) {
+            if (now - log.windowStart >= config.windowNanos) { config.maxRequests } else { 0 }
           } else {
-            // Within window
-            if (log.count >= config.maxRequests) {
-              0
-            } else {
-              config.maxRequests - log.count
-            }
+            config.maxRequests - log.count
           }
         };
       };
+    };
+
+    // Stable-storage helpers so limits survive canister upgrades
+    public func exportLogs() : [(Text, RequestLog)] {
+      Iter.toArray(requestLogs.entries())
+    };
+
+    public func importLogs(logs : [(Text, RequestLog)]) {
+      for ((key, log) in logs.vals()) { requestLogs.put(key, log) };
     };
   };
 }

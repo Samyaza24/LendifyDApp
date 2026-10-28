@@ -6,6 +6,7 @@ import Principal "mo:base/Principal";
 import Nat "mo:base/Nat";
 import Buffer "mo:base/Buffer";
 import Iter "mo:base/Iter";
+import Option "mo:base/Option";
 import Types "./Types";
 
 module {
@@ -20,9 +21,20 @@ module {
 
     // Generate notification ID
     private func generateNotifId() : Text {
-      let id = "NOTIF-" # Nat.toText(nextNotifId);
+      // Skip any ID already in use so a lost counter can never overwrite a notification
+      var id = "NOTIF-" # Nat.toText(nextNotifId);
       nextNotifId += 1;
+      while (Option.isSome(notifications.get(id))) {
+        id := "NOTIF-" # Nat.toText(nextNotifId);
+        nextNotifId += 1;
+      };
       id
+    };
+
+    public func getNextId() : Nat { nextNotifId };
+
+    public func setNextId(n: Nat) {
+      if (n > nextNotifId) { nextNotifId := n };
     };
 
     // Create a notification
@@ -124,7 +136,7 @@ module {
       switch (userNotifIndex.get(userId)) {
         case (?notifIds) {
           for (notifId in notifIds.vals()) {
-            ignore markAsRead(notifId);
+            ignore markAsRead(notifId, userId);
           };
           true
         };

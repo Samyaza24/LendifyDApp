@@ -58,7 +58,12 @@ shared ({ caller = installer }) actor class LoanApp() {
   stable var repaymentLogsStable : [(Text, RepaymentLog)] = [];
   stable var notificationsStable : [(Text, Notification)] = [];
   stable var totpStatesStable : [TotpState] = [];
-  
+  // ID counters and rate-limit windows must survive upgrades (otherwise IDs restart
+  // and could collide with existing records)
+  stable var nextRepaymentIdStable : Nat = 0;
+  stable var nextNotifIdStable : Nat = 0;
+  stable var rateLimitsStable : [(Text, RateLimiter.RequestLog)] = [];
+
   // Initialize managers
   let userManager = UserManager.UserManager();
   let loanManager = LoanManager.LoanManager();
@@ -77,6 +82,9 @@ shared ({ caller = installer }) actor class LoanApp() {
     actionsStable := smartContractManager.getActions();
     repaymentLogsStable := repaymentController.exportLogs();
     notificationsStable := notificationController.exportNotifications();
+    nextRepaymentIdStable := repaymentController.getNextId();
+    nextNotifIdStable := notificationController.getNextId();
+    rateLimitsStable := rateLimiter.exportLogs();
   };
 
   system func postupgrade() {
@@ -88,7 +96,10 @@ shared ({ caller = installer }) actor class LoanApp() {
     smartContractManager.loadActions(actionsStable);
     repaymentController.importLogs(repaymentLogsStable);
     notificationController.importNotifications(notificationsStable);
-    
+    repaymentController.setNextId(nextRepaymentIdStable);
+    notificationController.setNextId(nextNotifIdStable);
+    rateLimiter.importLogs(rateLimitsStable);
+
     // Clear stable storage
     loansStable := [];
     usersStable := [];
@@ -99,6 +110,18 @@ shared ({ caller = installer }) actor class LoanApp() {
     repaymentLogsStable := [];
     notificationsStable := [];
     totpStatesStable := [];
+    rateLimitsStable := [];
+  };
+
+  // Helper: first over-length field among (label, value, max) triples, if any
+  private func firstTooLong(fields : [(Text, Text, Nat)]) : ?Text {
+    for ((label_, value, max) in fields.vals()) {
+      switch (Validation.checkTextLength(label_, value, max)) {
+        case (?err) { return ?err };
+        case null {};
+      };
+    };
+    null
   };
 
   // Helper function for current timestamp
@@ -274,6 +297,14 @@ shared ({ caller = installer }) actor class LoanApp() {
   ) : async Bool {
     if (not isAuthenticated(msg.caller)) { return false };
 
+    switch (firstTooLong([
+      ("Employment status", employmentStatus, Validation.MAX_SHORT_TEXT),
+      ("Bank account", bankAccount, Validation.MAX_SHORT_TEXT)
+    ])) {
+      case (?_) { return false };
+      case null {};
+    };
+
     // Validation
     switch (Validation.validateName(fullName)) {
       case (?err) { return false };
@@ -312,6 +343,12 @@ shared ({ caller = installer }) actor class LoanApp() {
 
   // Enable TOTP with server-generated secret (client sends back first code for verification)
   public shared(msg) func enableTotp(secret: Text, backupCodesHashed: [Text], skew: Nat) : async Bool {
+    if (not isAuthenticated(msg.caller)) { return false };
+    if (Text.size(secret) == 0 or Text.size(secret) > Validation.MAX_TOTP_SECRET_LENGTH) { return false };
+    if (backupCodesHashed.size() > Validation.MAX_BACKUP_CODES or skew > Validation.MAX_TOTP_SKEW) { return false };
+    for (h in backupCodesHashed.vals()) {
+      if (Text.size(h) > Validation.MAX_SHORT_TEXT) { return false };
+    };
     // Ensure user account exists
     userManager.autoCreateAccount(msg.caller, now());
     // Store secret in backend - client should discard it after setup
@@ -449,6 +486,7 @@ shared ({ caller = installer }) actor class LoanApp() {
   public shared(msg) func fundLoan(loanId: LoanId) : async Bool {
     let lender = msg.caller;
     if (not isAuthenticated(lender)) { return false };
+    if (not rateLimiter.checkLimit(lender, "fund_loan", RateLimiter.ACTION_LIMIT, now())) { return false };
 
     // Check if loan is already being funded (prevent race condition)
     if (isLoanLocked(loanId)) {
@@ -554,6 +592,16 @@ shared ({ caller = installer }) actor class LoanApp() {
   };
 
   public shared(msg) func signLoan(loanId: LoanId, sigText: Text, sigHash: Text) : async Bool {
+    if (not isAuthenticated(msg.caller)) { return false };
+    switch (firstTooLong([
+      ("Signature text", sigText, Validation.MAX_LONG_TEXT),
+      ("Signature hash", sigHash, Validation.MAX_SHORT_TEXT)
+    ])) {
+      case (?_) { return false };
+      case null {};
+    };
+    if (not rateLimiter.checkLimit(msg.caller, "sign_loan", RateLimiter.ACTION_LIMIT, now())) { return false };
+
     // Only the borrower or lender of this loan may sign it
     var prevStatus : Text = Types.STATUS_PENDING;
     switch (loanManager.getLoan(loanId)) {
@@ -625,6 +673,11 @@ shared ({ caller = installer }) actor class LoanApp() {
   };
 
   public shared(msg) func repayLoan(loanId: LoanId, amount: Nat, note: Text, eventHash: Text) : async Bool {
+    switch (firstTooLong([("Note", note, Validation.MAX_LONG_TEXT), ("Event hash", eventHash, Validation.MAX_SHORT_TEXT)])) {
+      case (?_) { return false };
+      case null {};
+    };
+    if (not rateLimiter.checkLimit(msg.caller, "repay_loan", RateLimiter.ACTION_LIMIT, now())) { return false };
     switch (loanManager.getLoan(loanId)) {
       case (?loan) {
         if (not Principal.equal(msg.caller, loan.borrower)) { return false };
@@ -637,6 +690,8 @@ shared ({ caller = installer }) actor class LoanApp() {
 
   // Submit a payment for lender confirmation (face-to-face payments)
   public shared(msg) func submitPaymentForConfirmation(loanId: LoanId, amount: Nat, note: Text) : async Bool {
+    if (Text.size(note) > Validation.MAX_LONG_TEXT) { return false };
+    if (not rateLimiter.checkLimit(msg.caller, "submit_payment", RateLimiter.ACTION_LIMIT, now())) { return false };
     switch (loanManager.getLoan(loanId)) {
       case (?loan) {
         if (not Principal.equal(msg.caller, loan.borrower)) { return false };
@@ -667,6 +722,15 @@ shared ({ caller = installer }) actor class LoanApp() {
   };
 
   public shared(msg) func addEvent(loanId: LoanId, kind: Text, payload: Text, eventHash: Text) : async Bool {
+    switch (firstTooLong([
+      ("Event kind", kind, Validation.MAX_SHORT_TEXT),
+      ("Payload", payload, Validation.MAX_LONG_TEXT),
+      ("Event hash", eventHash, Validation.MAX_SHORT_TEXT)
+    ])) {
+      case (?_) { return false };
+      case null {};
+    };
+    if (not rateLimiter.checkLimit(msg.caller, "add_event", RateLimiter.ACTION_LIMIT, now())) { return false };
     switch (loanManager.getLoan(loanId)) {
       case (?loan) {
         if (not isParticipant(msg.caller, loan)) { return false };
@@ -877,6 +941,35 @@ shared ({ caller = installer }) actor class LoanApp() {
     evidenceHash: ?Text,
     notes: Text
   ) : async { #ok : Text; #err : Text } {
+    if (not isAuthenticated(msg.caller)) { return #err("Authentication required") };
+
+    // Bound free-form inputs before they are stored
+    switch (firstTooLong([
+      ("Payment method", paymentMethod, Validation.MAX_SHORT_TEXT),
+      ("Notes", notes, Validation.MAX_LONG_TEXT)
+    ])) {
+      case (?err) { return #err(err) };
+      case null {};
+    };
+    switch (evidenceUrl) {
+      case (?url) {
+        switch (Validation.validateEvidenceUrl(url)) {
+          case (?err) { return #err(err) };
+          case null {};
+        };
+      };
+      case null {};
+    };
+    switch (evidenceHash) {
+      case (?h) {
+        switch (Validation.checkTextLength("Evidence hash", h, Validation.MAX_SHORT_TEXT)) {
+          case (?err) { return #err(err) };
+          case null {};
+        };
+      };
+      case null {};
+    };
+
     // Rate limiting
     if (not rateLimiter.checkLimit(msg.caller, "log_repayment", RateLimiter.REPAYMENT_SUBMISSION_LIMIT, now())) {
       return #err("Rate limit exceeded. Please try again later.");
@@ -939,6 +1032,9 @@ shared ({ caller = installer }) actor class LoanApp() {
 
   // Lender confirms repayment
   public shared(msg) func confirmRepayment(repaymentId: Text, notes: Text) : async { #ok : Text; #err : Text } {
+    if (Text.size(notes) > Validation.MAX_LONG_TEXT or Text.size(repaymentId) > Validation.MAX_SHORT_TEXT) {
+      return #err("Input too long");
+    };
     // Get repayment log first to verify lender
     switch (repaymentController.getRepaymentLog(repaymentId)) {
       case (?log) {
@@ -1100,6 +1196,9 @@ shared ({ caller = installer }) actor class LoanApp() {
 
   // Lender rejects repayment
   public shared(msg) func rejectRepayment(repaymentId: Text, reason: Text) : async { #ok : Text; #err : Text } {
+    if (Text.size(reason) > Validation.MAX_LONG_TEXT or Text.size(repaymentId) > Validation.MAX_SHORT_TEXT) {
+      return #err("Input too long");
+    };
     switch (repaymentController.getRepaymentLog(repaymentId)) {
       case (?log) {
         switch (loanManager.getLoan(log.loanId)) {
@@ -1159,6 +1258,9 @@ shared ({ caller = installer }) actor class LoanApp() {
 
   // Lender disputes repayment
   public shared(msg) func disputeRepayment(repaymentId: Text, reason: Text) : async { #ok : Text; #err : Text } {
+    if (Text.size(reason) > Validation.MAX_LONG_TEXT or Text.size(repaymentId) > Validation.MAX_SHORT_TEXT) {
+      return #err("Input too long");
+    };
     switch (repaymentController.getRepaymentLog(repaymentId)) {
       case (?log) {
         switch (loanManager.getLoan(log.loanId)) {
