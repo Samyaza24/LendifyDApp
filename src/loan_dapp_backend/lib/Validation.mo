@@ -148,9 +148,6 @@ module {
   public let MAX_SHORT_TEXT : Nat = 200;   // methods, kinds, hashes, employment, bank
   public let MAX_LONG_TEXT : Nat = 2_000;  // notes, reasons, payloads, signatures
   public let MAX_URL_LENGTH : Nat = 2_048;
-  public let MAX_TOTP_SECRET_LENGTH : Nat = 128;
-  public let MAX_BACKUP_CODES : Nat = 20;
-  public let MAX_TOTP_SKEW : Nat = 2;
 
   // Reject text longer than max (size is in characters)
   public func checkTextLength(label_ : Text, value : Text, max : Nat) : ?ValidationError {

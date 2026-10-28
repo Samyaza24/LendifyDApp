@@ -1,13 +1,12 @@
 # Lendify DApp
 
-A decentralized loan management system built on the Internet Computer. This app lets users create, manage, and repay loans with smart contract escrow, TOTP-based two-factor authentication, and Internet Identity login.
+A decentralized loan management system built on the Internet Computer. This app lets users create, manage, and repay loans with smart contract escrow and Internet Identity login.
 
 ## Tech Stack
 
 - **Backend:** Motoko (ICP canisters)
 - **Frontend:** React (JSX) + Vite
 - **Auth:** Internet Identity
-- **2FA:** TOTP (Time-based One-Time Password)
 
 ## Project Structure
 
@@ -51,6 +50,5 @@ The app will be available at `http://localhost:3000`.
 - Loan creation with configurable terms and interest rates
 - Smart contract escrow for loan funds
 - Repayment tracking and logging
-- TOTP two-factor authentication
 - In-app notifications
 - Loan request approval/rejection workflow

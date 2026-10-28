@@ -4,7 +4,6 @@ import Nat "mo:base/Nat";
 import Text "mo:base/Text";
 import Int "mo:base/Int";
 import Array "mo:base/Array";
-import Random "mo:base/Random";
 
 import Types "./lib/Types";
 import UserManager "./lib/UserManager";
@@ -14,7 +13,6 @@ import RepaymentController "./lib/RepaymentController";
 import NotificationController "./lib/NotificationController";
 import Validation "./lib/Validation";
 import RateLimiter "./lib/RateLimiter";
-import TotpManager "./lib/TotpManager";
 
 
 shared ({ caller = installer }) actor class LoanApp() {
@@ -46,7 +44,6 @@ shared ({ caller = installer }) actor class LoanApp() {
   public type LenderStats = Types.LenderStats;
   public type LoanRequest = Types.LoanRequest;
   public type Loan = Types.Loan;
-  public type TotpState = Types.TotpState;
 
   // Stable storage for upgrades
   stable var loansStable : [Loan] = [];
@@ -57,7 +54,9 @@ shared ({ caller = installer }) actor class LoanApp() {
   stable var actionsStable : [SmartContractAction] = [];
   stable var repaymentLogsStable : [(Text, RepaymentLog)] = [];
   stable var notificationsStable : [(Text, Notification)] = [];
-  stable var totpStatesStable : [TotpState] = [];
+  // Legacy: TOTP was removed. Kept only so existing stable memory stays upgrade-compatible;
+  // any stored secrets are wiped in postupgrade.
+  stable var totpStatesStable : [Types.TotpState] = [];
   // ID counters and rate-limit windows must survive upgrades (otherwise IDs restart
   // and could collide with existing records)
   stable var nextRepaymentIdStable : Nat = 0;
@@ -76,7 +75,6 @@ shared ({ caller = installer }) actor class LoanApp() {
   system func preupgrade() {
     loansStable := loanManager.getLoans();
     usersStable := userManager.getUsers();
-    totpStatesStable := userManager.exportTotpStates();
     escrowsStable := smartContractManager.getEscrows();
     schedulesStable := smartContractManager.getSchedules();
     actionsStable := smartContractManager.getActions();
@@ -90,7 +88,6 @@ shared ({ caller = installer }) actor class LoanApp() {
   system func postupgrade() {
     loanManager.loadLoans(loansStable);
     userManager.loadUsers(usersStable);
-    userManager.importTotpStates(totpStatesStable);
     smartContractManager.loadEscrows(escrowsStable);
     smartContractManager.loadSchedules(schedulesStable);
     smartContractManager.loadActions(actionsStable);
@@ -330,53 +327,6 @@ shared ({ caller = installer }) actor class LoanApp() {
       monthlyIncome,
       bankAccount
     )
-  };
-
-  // ============ SECURITY / TOTP MANAGEMENT ============
-
-  // Generate TOTP secret server-side (returns secret ONCE for QR code setup)
-  public shared(msg) func generateTotpSecret() : async Text {
-    userManager.autoCreateAccount(msg.caller, now());
-    let entropy = await Random.blob();
-    TotpManager.generateTotpSecret(entropy)
-  };
-
-  // Enable TOTP with server-generated secret (client sends back first code for verification)
-  public shared(msg) func enableTotp(secret: Text, backupCodesHashed: [Text], skew: Nat) : async Bool {
-    if (not isAuthenticated(msg.caller)) { return false };
-    if (Text.size(secret) == 0 or Text.size(secret) > Validation.MAX_TOTP_SECRET_LENGTH) { return false };
-    if (backupCodesHashed.size() > Validation.MAX_BACKUP_CODES or skew > Validation.MAX_TOTP_SKEW) { return false };
-    for (h in backupCodesHashed.vals()) {
-      if (Text.size(h) > Validation.MAX_SHORT_TEXT) { return false };
-    };
-    // Ensure user account exists
-    userManager.autoCreateAccount(msg.caller, now());
-    // Store secret in backend - client should discard it after setup
-    userManager.enableTotp(msg.caller, secret, backupCodesHashed, skew)
-  };
-
-  public shared(msg) func disableTotp() : async Bool {
-    userManager.disableTotp(msg.caller)
-  };
-
-  public shared(msg) func consumeTotpBackup(codeHash: Text) : async Bool {
-    userManager.consumeBackupCode(msg.caller, codeHash)
-  };
-
-  public shared(msg) func isTotpEnabled() : async Bool {
-    switch (userManager.getTotpState(msg.caller)) {
-      case (?st) { st.enabled };
-      case null { false };
-    }
-  };
-
-  // Get TOTP secret for verification (TEMPORARY - only for session use)
-  // TODO: Implement HMAC-SHA1 verification on backend to avoid exposing secret
-  public shared(msg) func getTotpSecretForVerification() : async ?Text {
-    switch (userManager.getTotpState(msg.caller)) {
-      case (?st) { st.secret };
-      case null { null };
-    }
   };
 
   // ============ LOAN MANAGEMENT ============

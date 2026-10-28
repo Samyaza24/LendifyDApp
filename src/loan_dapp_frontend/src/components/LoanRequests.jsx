@@ -2,9 +2,6 @@
 import React, { useEffect, useState } from "react";
 import { getActor, getPrincipal } from "../services/actor";
 import Toast from "./Toast";
-import { verifyTotp } from "../utils/totp";
-import { userService } from "../services/userService";
-import { sha256Hex } from "../utils/hash";
 
 export default function LoanRequests({ onLoanFunded }) {
   const [pendingLoans, setPendingLoans] = useState([]);
@@ -15,11 +12,6 @@ export default function LoanRequests({ onLoanFunded }) {
   const [borrowerProfiles, setBorrowerProfiles] = useState({});
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [selectedLoan, setSelectedLoan] = useState(null);
-  const [showTotpModal, setShowTotpModal] = useState(false);
-  const [totpCode, setTotpCode] = useState("");
-  const [totpMode, setTotpMode] = useState("totp"); // 'totp' or 'backup'
-  const [verifyingTotp, setVerifyingTotp] = useState(false);
-  const [totpError, setTotpError] = useState("");
   const [showCreditInfoModal, setShowCreditInfoModal] = useState(false);
 
   useEffect(() => {
@@ -93,63 +85,8 @@ export default function LoanRequests({ onLoanFunded }) {
   };
 
   const handleConfirmFunding = async () => {
-    // Check if TOTP is enabled
-    const totpEnabled = await userService.isTotpEnabled();
-    if (totpEnabled) {
-      // Show TOTP verification modal
-      setShowConfirmModal(false);
-      setShowTotpModal(true);
-      setTotpCode("");
-      setTotpError("");
-      setTotpMode("totp");
-    } else {
-      // Proceed without TOTP
-      await handleFundLoan(selectedLoan.id);
-    }
-  };
-
-  const handleTotpVerify = async () => {
-    setVerifyingTotp(true);
-    setTotpError("");
-
-    try {
-      let verified = false;
-
-      if (totpMode === "totp") {
-        // Verify TOTP code - fetch secret from backend
-        const secret = await userService.getTotpSecretForVerification();
-        if (!secret) {
-          setTotpError("TOTP not set up properly");
-          setVerifyingTotp(false);
-          return;
-        }
-        verified = await verifyTotp(totpCode, secret);
-        if (!verified) {
-          setTotpError("Invalid code. Please try again.");
-          setVerifyingTotp(false);
-          return;
-        }
-      } else {
-        // Verify backup code
-        const codeHash = await sha256Hex(totpCode);
-        verified = await userService.consumeTotpBackup(codeHash);
-        if (!verified) {
-          setTotpError("Invalid backup code or already used.");
-          setVerifyingTotp(false);
-          return;
-        }
-      }
-
-      // TOTP verified, proceed with funding
-      setShowTotpModal(false);
-      setTotpCode("");
-      await handleFundLoan(selectedLoan.id);
-    } catch (err) {
-      console.error("TOTP verification error:", err);
-      setTotpError("Verification failed: " + String(err));
-    } finally {
-      setVerifyingTotp(false);
-    }
+    setShowConfirmModal(false);
+    await handleFundLoan(selectedLoan.id);
   };
 
   const handleFundLoan = async (loanId) => {
@@ -1375,188 +1312,6 @@ export default function LoanRequests({ onLoanFunded }) {
           </div>
         )}
 
-        {/* TOTP Verification Modal */}
-        {showTotpModal && selectedLoan && (
-          <div style={{
-            position: "fixed",
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            background: "rgba(0, 0, 0, 0.8)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            zIndex: 1001,
-            padding: "20px"
-          }}>
-            <div
-              role="dialog"
-              aria-labelledby="totp-modal-title"
-              aria-modal="true"
-              style={{
-                background: "linear-gradient(135deg, #1e3a5f 0%, #2d3748 100%)",
-                border: "2px solid #6ee7b7",
-                borderRadius: 20,
-                padding: "24px",
-                maxWidth: "min(500px, calc(100vw - 40px))",
-                width: "100%",
-                boxShadow: "0 20px 60px rgba(0, 0, 0, 0.5)"
-              }}>
-              <div style={{ textAlign: "center", marginBottom: 24 }}>
-                <div style={{ fontSize: "3rem", marginBottom: 12 }} aria-hidden="true">🔐</div>
-                <h2 id="totp-modal-title" style={{ margin: "0 0 8px 0", color: "white", fontSize: "1.8rem" }}>2FA Verification Required</h2>
-                <p style={{ color: "#a0aec0", margin: 0 }}>Enter your authenticator code to fund this loan</p>
-              </div>
-
-              {/* Loan Amount Display */}
-              <div style={{
-                background: "rgba(110, 231, 183, 0.1)",
-                border: "2px solid #6ee7b7",
-                borderRadius: 12,
-                padding: 16,
-                marginBottom: 24,
-                textAlign: "center"
-              }}>
-                <div style={{ fontSize: "0.85rem", color: "#a0aec0", marginBottom: 4 }}>Funding Amount</div>
-                <div style={{ fontSize: "1.8rem", color: "#6ee7b7", fontWeight: "700" }}>
-                  {formatCurrency(selectedLoan.amount)}
-                </div>
-              </div>
-
-              {/* TOTP Input */}
-              <div style={{ marginBottom: 24 }}>
-                <label style={{ display: "block", color: "white", marginBottom: 8, fontWeight: "600" }}>
-                  {totpMode === "totp" ? "Authenticator Code" : "Backup Code"}
-                </label>
-                <input
-                  type="text"
-                  value={totpCode}
-                  onChange={(e) => {
-                    setTotpCode(e.target.value);
-                    setTotpError("");
-                  }}
-                  placeholder={totpMode === "totp" ? "XXXXXX" : "Enter backup code"}
-                  maxLength={totpMode === "totp" ? 6 : 64}
-                  autoFocus
-                  onKeyPress={(e) => {
-                    if (e.key === "Enter" && totpCode.length >= 6) {
-                      handleTotpVerify();
-                    }
-                  }}
-                  style={{
-                    width: "100%",
-                    padding: "16px",
-                    fontSize: totpMode === "totp" ? "1.8rem" : "1rem",
-                    textAlign: "center",
-                    letterSpacing: totpMode === "totp" ? "0.5em" : "normal",
-                    border: totpError ? "2px solid #ef4444" : "2px solid #4a5568",
-                    borderRadius: 12,
-                    background: "rgba(255,255,255,0.05)",
-                    color: "white",
-                    outline: "none",
-                    transition: "border 0.2s"
-                  }}
-                />
-                {totpError && (
-                  <div style={{
-                    color: "#ef4444",
-                    fontSize: "0.9rem",
-                    marginTop: 8,
-                    textAlign: "center"
-                  }}>
-                    {totpError}
-                  </div>
-                )}
-              </div>
-
-              {/* Toggle between TOTP and Backup */}
-              <div style={{ textAlign: "center", marginBottom: 24 }}>
-                {totpMode === "totp" ? (
-                  <button
-                    onClick={() => {
-                      setTotpMode("backup");
-                      setTotpCode("");
-                      setTotpError("");
-                    }}
-                    style={{
-                      background: "none",
-                      border: "none",
-                      color: "#60a5fa",
-                      fontSize: "0.9rem",
-                      cursor: "pointer",
-                      textDecoration: "underline"
-                    }}
-                  >
-                    Use a backup code
-                  </button>
-                ) : (
-                  <button
-                    onClick={() => {
-                      setTotpMode("totp");
-                      setTotpCode("");
-                      setTotpError("");
-                    }}
-                    style={{
-                      background: "none",
-                      border: "none",
-                      color: "#60a5fa",
-                      fontSize: "0.9rem",
-                      cursor: "pointer",
-                      textDecoration: "underline"
-                    }}
-                  >
-                    Use authenticator code
-                  </button>
-                )}
-              </div>
-
-              {/* Action Buttons */}
-              <div style={{ display: "flex", gap: 12, justifyContent: "flex-end" }}>
-                <button
-                  onClick={() => {
-                    setShowTotpModal(false);
-                    setShowConfirmModal(true);
-                    setTotpCode("");
-                    setTotpError("");
-                  }}
-                  disabled={verifyingTotp}
-                  style={{
-                    background: "transparent",
-                    border: "2px solid #4a5568",
-                    color: verifyingTotp ? "#4a5568" : "white",
-                    padding: "12px 24px",
-                    borderRadius: 10,
-                    fontSize: "1rem",
-                    fontWeight: "600",
-                    cursor: verifyingTotp ? "not-allowed" : "pointer",
-                    transition: "all 0.2s"
-                  }}
-                >
-                  ← Back
-                </button>
-                <button
-                  onClick={handleTotpVerify}
-                  disabled={verifyingTotp || totpCode.length < 6}
-                  style={{
-                    background: (verifyingTotp || totpCode.length < 6) ? "#4a5568" : "linear-gradient(45deg, #6ee7b7, #10b981)",
-                    border: "none",
-                    color: (verifyingTotp || totpCode.length < 6) ? "#a0aec0" : "#04201a",
-                    padding: "12px 32px",
-                    borderRadius: 10,
-                    fontSize: "1rem",
-                    fontWeight: "700",
-                    cursor: (verifyingTotp || totpCode.length < 6) ? "not-allowed" : "pointer",
-                    transition: "all 0.2s",
-                    boxShadow: (verifyingTotp || totpCode.length < 6) ? "none" : "0 4px 15px rgba(110, 231, 183, 0.3)"
-                  }}
-                >
-                  {verifyingTotp ? "Verifying..." : "Verify & Fund"}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
 
       </div>
 
