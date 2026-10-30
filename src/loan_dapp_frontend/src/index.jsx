@@ -2,7 +2,7 @@
 import { Buffer } from 'buffer';
 // Create explicit global variable binding for libraries that directly reference `buffer` identifier.
 // eslint-disable-next-line no-var
-var buffer = Buffer; // required for @otplib/preset-browser bundle
+var buffer = Buffer;
 if (!window.Buffer) window.Buffer = Buffer;
 if (!window.buffer) window.buffer = Buffer;
 if (typeof global === 'undefined') window.global = window;
@@ -14,10 +14,6 @@ import { createRoot } from "react-dom/client";
 import "./index.css";
 import App from "./App";
 import ErrorBoundary from "./components/ErrorBoundary";
-
-// Polyfill Buffer for browser libs that expect Node's Buffer (e.g., otplib/qrcode bundles)
-// Ensure Buffer and variations are globally available for libraries expecting Node env
-// (Already polyfilled above before imports)
 
 const root = createRoot(document.getElementById("root"));
 root.render(
