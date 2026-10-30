@@ -8,6 +8,7 @@ import Buffer "mo:base/Buffer";
 import Iter "mo:base/Iter";
 import Option "mo:base/Option";
 import Types "./Types";
+import Validation "./Validation";
 
 module {
   type Notification = Types.Notification;
@@ -72,7 +73,20 @@ module {
         case (?notifs) { notifs };
         case null { [] };
       };
-      userNotifIndex.put(userId, Array.append(existingNotifs, [notifId]));
+      var updated = Array.append(existingNotifs, [notifId]);
+
+      // Bound per-user storage: drop the oldest notifications beyond the cap
+      let cap = Validation.MAX_NOTIFICATIONS_PER_USER;
+      if (updated.size() > cap) {
+        let excess : Nat = updated.size() - cap;
+        var i = 0;
+        while (i < excess) {
+          notifications.delete(updated[i]);
+          i += 1;
+        };
+        updated := Array.subArray(updated, excess, cap);
+      };
+      userNotifIndex.put(userId, updated);
 
       notifId
     };
@@ -204,14 +218,44 @@ module {
       )
     };
 
-    // Helper: Create system notification - Badge earned
-    public func notifyBadgeEarned(userId: Principal, badgeName: Text, timestamp: Timestamp) : Text {
+    // Helper: lender is asked to fund a new request
+    public func notifyLoanRequested(userId: Principal, loanId: LoanId, amount: Nat, timestamp: Timestamp) : Text {
+      createNotification(
+        userId,
+        Types.NOTIF_CATEGORY_LENDER,
+        Types.NOTIF_LOAN_REQUESTED,
+        "New Loan Request",
+        "You received a loan request for " # Nat.toText(amount) # ". Review it in Loan Requests.",
+        ?loanId,
+        null,
+        ?("/loan/" # Nat.toText(loanId)),
+        timestamp
+      )
+    };
+
+    // Helper: borrower's request was declined
+    public func notifyLoanRejected(userId: Principal, loanId: LoanId, reason: Text, timestamp: Timestamp) : Text {
+      createNotification(
+        userId,
+        Types.NOTIF_CATEGORY_BORROWER,
+        Types.NOTIF_LOAN_REJECTED,
+        "Loan Request Declined",
+        if (reason == "") { "The lender declined your loan request." } else { "The lender declined your loan request. Reason: " # reason },
+        ?loanId,
+        null,
+        ?("/loan/" # Nat.toText(loanId)),
+        timestamp
+      )
+    };
+
+    // Helper: identity verification status changed
+    public func notifyVerificationChanged(userId: Principal, verified: Bool, timestamp: Timestamp) : Text {
       createNotification(
         userId,
         Types.NOTIF_CATEGORY_SYSTEM,
-        Types.NOTIF_BADGE_EARNED,
-        "🏆 New Badge Earned!",
-        "You've earned the '" # badgeName # "' badge!",
+        Types.NOTIF_PROFILE_VERIFIED,
+        if (verified) { "Identity Verified" } else { "Verification Removed" },
+        if (verified) { "Your identity was verified. Your borrowing limits have increased." } else { "Your identity verification was removed." },
         null,
         null,
         ?("/profile"),

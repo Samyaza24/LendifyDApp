@@ -71,6 +71,29 @@ module {
     null
   };
 
+  // Collateral categories the UI offers. "NONE" means unsecured.
+  public let COLLATERAL_TYPES : [Text] = [
+    "NONE", "PROPERTY", "VEHICLE", "JEWELRY", "ELECTRONICS", "BUSINESS_ASSET", "CRYPTO", "OTHER"
+  ];
+
+  // Type must be a known category; unsecured loans carry no collateral value and
+  // secured loans must declare one (otherwise "unverified users must pledge
+  // collateral" could be satisfied with a made-up type and amount 0).
+  public func validateCollateral(collateralType : Text, amount : Nat) : ?ValidationError {
+    var known = false;
+    for (t in COLLATERAL_TYPES.vals()) {
+      if (t == collateralType) { known := true };
+    };
+    if (not known) { return ?("Unknown collateral type") };
+    if (collateralType == "NONE" and amount != 0) {
+      return ?("Unsecured loans cannot declare a collateral amount");
+    };
+    if (collateralType != "NONE" and amount == 0) {
+      return ?("Collateral amount must be greater than 0");
+    };
+    null
+  };
+
   // Validate collateral amount
   public func validateCollateralAmount(amount : Nat) : ?ValidationError {
     // Collateral amount can be 0 (no collateral), but if provided should be reasonable
@@ -99,15 +122,24 @@ module {
     if (Text.size(email) > MAX_EMAIL_LENGTH) {
       return ?("Email cannot exceed " # Nat.toText(MAX_EMAIL_LENGTH) # " characters");
     };
-    // Basic email format check (contains @) - simplified check
-    var hasAt = false;
+    // Basic format check: exactly one '@' with text on both sides, no whitespace
+    var atCount : Nat = 0;
+    var localLen : Nat = 0;
+    var domainLen : Nat = 0;
     for (c in Text.toIter(email)) {
+      if (c == ' ' or c == '\n' or c == '\r' or c == '\t') {
+        return ?("Email cannot contain whitespace");
+      };
       if (c == '@') {
-        hasAt := true;
+        atCount += 1;
+      } else if (atCount == 0) {
+        localLen += 1;
+      } else {
+        domainLen += 1;
       };
     };
-    if (not hasAt) {
-      return ?("Email must contain @ symbol");
+    if (atCount != 1 or localLen == 0 or domainLen == 0) {
+      return ?("Email must look like name@example.com");
     };
     null
   };
@@ -148,6 +180,13 @@ module {
   public let MAX_SHORT_TEXT : Nat = 200;   // methods, kinds, hashes, employment, bank
   public let MAX_LONG_TEXT : Nat = 2_000;  // notes, reasons, payloads, signatures
   public let MAX_URL_LENGTH : Nat = 2_048;
+
+  // Caps on state a single loan / user can accumulate
+  public let MAX_EVENTS_PER_LOAN : Nat = 200;
+  public let MAX_REPAYMENT_LOGS_PER_LOAN : Nat = 100;
+  public let MAX_UNSETTLED_LOGS_PER_LOAN : Nat = 10; // pending or disputed
+  public let MAX_OPEN_REQUESTS_PER_BORROWER : Nat = 10;
+  public let MAX_NOTIFICATIONS_PER_USER : Nat = 200;
 
   // Reject text longer than max (size is in characters)
   public func checkTextLength(label_ : Text, value : Text, max : Nat) : ?ValidationError {
@@ -204,6 +243,10 @@ module {
       case null {};
     };
     switch (validateCollateralAmount(collateralAmount)) {
+      case (?err) { return ?err };
+      case null {};
+    };
+    switch (validateCollateral(collateralType, collateralAmount)) {
       case (?err) { return ?err };
       case null {};
     };

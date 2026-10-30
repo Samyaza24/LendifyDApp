@@ -4,6 +4,8 @@ import Nat "mo:base/Nat";
 import Text "mo:base/Text";
 import Int "mo:base/Int";
 import Array "mo:base/Array";
+import Buffer "mo:base/Buffer";
+import Timer "mo:base/Timer";
 
 import Types "./lib/Types";
 import UserManager "./lib/UserManager";
@@ -13,13 +15,16 @@ import RepaymentController "./lib/RepaymentController";
 import NotificationController "./lib/NotificationController";
 import Validation "./lib/Validation";
 import RateLimiter "./lib/RateLimiter";
+import Finance "./lib/Finance";
 
-
+// Lendify keeps the agreement, repayment and reputation record for peer-to-peer
+// loans. It does not move money: payments happen off-chain and are logged by the
+// borrower and confirmed by the lender. Collateral "escrow" is bookkeeping.
 shared ({ caller = installer }) actor class LoanApp() {
   // Canister owner for access control. Set to whoever installs the canister
   // (only evaluated on first install; upgrades keep the stored value).
   private stable var owner : Principal = installer;
-  
+
   // Type aliases for public API
   type Timestamp = Types.Timestamp;
   type LoanId = Types.LoanId;
@@ -27,7 +32,7 @@ shared ({ caller = installer }) actor class LoanApp() {
 
   // export types for public API
   public type UserAccount = Types.UserAccount;
-  public type PrivacySettings = Types.PrivacySettings;
+  public type AdminUserView = Types.AdminUserView;
   public type CollateralEscrow = Types.CollateralEscrow;
   public type RepaymentSchedule = Types.RepaymentSchedule;
   public type RepaymentInstallment = Types.RepaymentInstallment;
@@ -45,23 +50,27 @@ shared ({ caller = installer }) actor class LoanApp() {
   public type LoanRequest = Types.LoanRequest;
   public type Loan = Types.Loan;
 
+  // Outcome of an action that can fail for a reason the caller should see
+  public type Res = { #ok : Text; #err : Text };
+
   // Stable storage for upgrades
   stable var loansStable : [Loan] = [];
   stable var usersStable : [UserAccount] = [];
-  stable var agreementsStable : [LoanAgreement] = [];
   stable var escrowsStable : [CollateralEscrow] = [];
   stable var schedulesStable : [RepaymentSchedule] = [];
   stable var actionsStable : [SmartContractAction] = [];
   stable var repaymentLogsStable : [(Text, RepaymentLog)] = [];
   stable var notificationsStable : [(Text, Notification)] = [];
-  // Legacy: TOTP was removed. Kept only so existing stable memory stays upgrade-compatible;
-  // any stored secrets are wiped in postupgrade.
-  stable var totpStatesStable : [Types.TotpState] = [];
   // ID counters and rate-limit windows must survive upgrades (otherwise IDs restart
   // and could collide with existing records)
   stable var nextRepaymentIdStable : Nat = 0;
   stable var nextNotifIdStable : Nat = 0;
   stable var rateLimitsStable : [(Text, RateLimiter.RequestLog)] = [];
+  // Legacy: no longer used, kept only so existing stable memory stays
+  // upgrade-compatible. Anything stored here is wiped in postupgrade.
+  stable var agreementsStable : [LoanAgreement] = [];
+  stable var totpStatesStable : [Types.TotpState] = [];
+  stable var fundingLocks : [(LoanId, Bool)] = [];
 
   // Initialize managers
   let userManager = UserManager.UserManager();
@@ -97,18 +106,23 @@ shared ({ caller = installer }) actor class LoanApp() {
     notificationController.setNextId(nextNotifIdStable);
     rateLimiter.importLogs(rateLimitsStable);
 
-    // Clear stable storage
+    // Clear stable storage (and wipe legacy data)
     loansStable := [];
     usersStable := [];
-    agreementsStable := [];
     escrowsStable := [];
     schedulesStable := [];
     actionsStable := [];
     repaymentLogsStable := [];
     notificationsStable := [];
-    totpStatesStable := [];
     rateLimitsStable := [];
+    agreementsStable := [];
+    totpStatesStable := [];
+    fundingLocks := [];
   };
+
+  // ============ HELPERS ============
+
+  func now() : Timestamp { Time.now() };
 
   // Helper: first over-length field among (label, value, max) triples, if any
   private func firstTooLong(fields : [(Text, Text, Nat)]) : ?Text {
@@ -121,91 +135,188 @@ shared ({ caller = installer }) actor class LoanApp() {
     null
   };
 
-  // Helper function for current timestamp
-  func now() : Timestamp { Time.now() };
-  
-  // Helper function to check if caller is owner
-  private func isOwner(caller: Principal) : Bool {
-    Principal.equal(caller, owner)
-  };
-  
-  // Helper function to check if caller is lender (handles optional)
-  private func isLender(caller: Principal, lender: ?Principal) : Bool {
+  private func isOwner(caller : Principal) : Bool { Principal.equal(caller, owner) };
+
+  // Caller is a real (non-anonymous) identity
+  private func isAuthenticated(caller : Principal) : Bool { not Principal.isAnonymous(caller) };
+
+  private func isLender(caller : Principal, lender : ?Principal) : Bool {
     switch (lender) {
       case (?l) { Principal.equal(caller, l) };
       case null { false };
     }
   };
-  
-  // Helper function to calculate maximum loan amount based on user history
-  private func getMaxLoanAmount(account: UserAccount) : Nat {
-    // Unverified users have strict limits
-    if (not account.identityVerified) {
-      return 5_000; // ₱5,000 max for unverified users
-    };
-    
-    // Verified users get progressive limits based on completed loans
-    switch (account.borrowerStats) {
-      case (?stats) {
-        if (stats.completedLoans == 0) {
-          return 15_000; // ₱15,000 for first loan (verified users)
-        };
-        if (stats.completedLoans < 3) {
-          return 50_000; // ₱50,000 after 1-2 completed loans
-        };
-        if (stats.completedLoans < 5) {
-          return 100_000; // ₱100,000 after 3-4 completed loans
-        };
-        if (stats.completedLoans < 10) {
-          return 250_000; // ₱250,000 after 5-9 completed loans
-        };
-        return 500_000; // ₱500,000 for very trusted users (10+ loans)
-      };
-      case null {
-        return 15_000; // Default for verified users with no stats
-      };
-    };
-  };
-  
-  // Helper: caller is a real (non-anonymous) identity
-  private func isAuthenticated(caller: Principal) : Bool {
-    not Principal.isAnonymous(caller)
-  };
 
-  // Helper: caller is the borrower or lender of the loan
-  private func isParticipant(caller: Principal, loan: Loan) : Bool {
+  // Borrower or lender of the loan
+  private func isParticipant(caller : Principal, loan : Loan) : Bool {
     Principal.equal(caller, loan.borrower) or isLender(caller, loan.lender)
   };
 
+  // Participants and the owner can see a loan's private records
+  private func canSee(caller : Principal, loan : Loan) : Bool {
+    isParticipant(caller, loan) or isOwner(caller)
+  };
+
+  // The lender a request was addressed to may also read it before funding
+  private func canSeeLoan(caller : Principal, loan : Loan) : Bool {
+    canSee(caller, loan) or Principal.equal(caller, loan.targetLender)
+  };
+
+  // Loan states in which repayments are accepted. OVERDUE and DISPUTE are legacy
+  // states that old records may still carry.
+  private func acceptsRepayments(status : Text) : Bool {
+    status == Types.STATUS_ACTIVE or status == Types.STATUS_INCOMPLETE or
+    status == Types.STATUS_OVERDUE or status == Types.STATUS_DISPUTE
+  };
+
+  // Funded and not yet settled
+  private func isLive(status : Text) : Bool {
+    status == Types.STATUS_FUNDED or acceptsRepayments(status)
+  };
+
+  // Counts against the borrower's credit limit
+  private func countsAsExposure(status : Text) : Bool {
+    status == Types.STATUS_PENDING or isLive(status)
+  };
+
+  private func hasBeenFunded(status : Text) : Bool {
+    isLive(status) or status == Types.STATUS_COMPLETED or status == Types.STATUS_DEFAULTED
+  };
+
+  private func getMaxLoanAmount(account : UserAccount) : Nat {
+    // Unverified users have strict limits
+    if (not account.identityVerified) { return 5_000 };
+
+    // Verified users get progressive limits based on completed loans
+    let completed = switch (account.borrowerStats) {
+      case (?stats) { stats.completedLoans };
+      case null { 0 };
+    };
+    if (completed == 0) { 15_000 }
+    else if (completed < 3) { 50_000 }
+    else if (completed < 5) { 100_000 }
+    else if (completed < 10) { 250_000 }
+    else { 500_000 }
+  };
+
+  // Principal still committed by the borrower (pending requests and unsettled loans)
+  private func openExposure(borrower : Principal) : Nat {
+    var total : Nat = 0;
+    for (loan in loanManager.getLoans().vals()) {
+      if (Principal.equal(loan.borrower, borrower) and countsAsExposure(loan.status)) {
+        total += loan.amount;
+      };
+    };
+    total
+  };
+
+  private func openRequestCount(borrower : Principal) : Nat {
+    var count : Nat = 0;
+    for (loan in loanManager.getLoans().vals()) {
+      if (Principal.equal(loan.borrower, borrower) and loan.status == Types.STATUS_PENDING) {
+        count += 1;
+      };
+    };
+    count
+  };
+
+  // Recompute a user's counters and borrower stats from the loan book. Derived
+  // values are always rebuilt from the loans, never incremented, so they cannot drift.
+  private func syncUser(user : Principal) {
+    var liveCount : Nat = 0;
+    var borrowedTotal : Nat = 0;
+    var lentTotal : Nat = 0;
+    var borrowerLive : Nat = 0;
+    var received : Nat = 0;
+    var completed : Nat = 0;
+    var defaulted : Nat = 0;
+    var lastBorrowedAt : ?Timestamp = null;
+
+    for (loan in loanManager.getLoans().vals()) {
+      let asBorrower = Principal.equal(loan.borrower, user);
+      let asLender = isLender(user, loan.lender);
+      if ((asBorrower or asLender) and hasBeenFunded(loan.status)) {
+        if (isLive(loan.status)) { liveCount += 1 };
+        if (asLender) { lentTotal += loan.amount };
+        if (asBorrower) {
+          borrowedTotal += loan.amount;
+          received += 1;
+          if (isLive(loan.status)) { borrowerLive += 1 };
+          if (loan.status == Types.STATUS_COMPLETED) { completed += 1 };
+          if (loan.status == Types.STATUS_DEFAULTED) { defaulted += 1 };
+          switch (lastBorrowedAt) {
+            case (?prev) { if (loan.createdAt > prev) { lastBorrowedAt := ?loan.createdAt } };
+            case null { lastBorrowedAt := ?loan.createdAt };
+          };
+        };
+      };
+    };
+
+    ignore userManager.setCounters(user, liveCount, borrowedTotal, lentTotal);
+    if (received > 0) {
+      ignore userManager.setBorrowerStats(user, {
+        totalLoansReceived = received;
+        totalAmountBorrowed = borrowedTotal;
+        activeLoans = borrowerLive;
+        completedLoans = completed;
+        defaultedLoans = defaulted;
+        onTimePaymentRatio = 0;
+        latePayments = 0;
+        disputes = 0;
+        averageRepaymentTime = 0;
+        lastBorrowedAt = lastBorrowedAt;
+      });
+    };
+  };
+
+  private func notify(user : Principal, category : Text, type_ : Text, title : Text, message : Text, loanId : LoanId, repaymentId : ?Text) {
+    ignore notificationController.createNotification(
+      user, category, type_, title, message, ?loanId, repaymentId, ?("/loan/" # Nat.toText(loanId)), now()
+    );
+  };
+
+  // ============ ADMIN ============
+
   // Transfer ownership (current owner only; new owner must not be anonymous)
-  public shared(msg) func transferOwnership(newOwner: Principal) : async Bool {
+  public shared(msg) func transferOwnership(newOwner : Principal) : async Bool {
     if (not isOwner(msg.caller) or Principal.isAnonymous(newOwner)) { return false };
     owner := newOwner;
     true
   };
 
-  // Admin: set a user's identity verification flag (replaces self-assertion)
-  public shared(msg) func setIdentityVerified(userId: Principal, verified: Bool) : async Bool {
+  public shared query func getOwner() : async Principal { owner };
+
+  // Owner: set a user's identity verification flag. This is the only way the flag changes.
+  public shared(msg) func setIdentityVerified(userId : Principal, verified : Bool) : async Bool {
     if (not isOwner(msg.caller)) { return false };
-    userManager.setIdentityVerified(userId, verified)
+    let ok = userManager.setIdentityVerified(userId, verified);
+    if (ok) { ignore notificationController.notifyVerificationChanged(userId, verified, now()) };
+    ok
+  };
+
+  // Owner: every account with its verification status
+  public shared query(msg) func listUsersForAdmin() : async [AdminUserView] {
+    if (not isOwner(msg.caller)) { return [] };
+    Array.map<UserAccount, AdminUserView>(userManager.getUsers(), func(u) {
+      { id = u.id; name = u.name; createdAt = u.createdAt; identityVerified = u.identityVerified; creditScore = u.creditScore }
+    })
   };
 
   // ============ USER ACCOUNT MANAGEMENT ============
-  
-  public shared(msg) func createAccount(name: Text, email: Text) : async Bool {
+
+  public shared(msg) func createAccount(name : Text, email : Text) : async Bool {
     if (not isAuthenticated(msg.caller)) { return false };
 
     // Validation (before rate limiting so invalid input doesn't burn the quota)
     switch (Validation.validateName(name)) {
-      case (?err) { return false };
+      case (?_) { return false };
       case null {};
     };
     switch (Validation.validateEmail(email)) {
-      case (?err) { return false };
+      case (?_) { return false };
       case null {};
     };
 
-    // Rate limiting
     if (not rateLimiter.checkLimit(msg.caller, "create_account", RateLimiter.ACCOUNT_CREATION_LIMIT, now())) {
       return false;
     };
@@ -213,39 +324,36 @@ shared ({ caller = installer }) actor class LoanApp() {
     userManager.createAccount(msg.caller, name, email, now())
   };
 
-  // Query with authorization - users can see basic info of others, full info of own account
-  public shared query(msg) func getAccount(userId: Principal) : async ?UserAccount {
+  // Own account in full; anyone else's as a limited public profile
+  public shared query(msg) func getAccount(userId : Principal) : async ?UserAccount {
     switch (userManager.getAccount(userId)) {
       case (?account) {
-        // If querying own account, return full details
-        if (Principal.equal(msg.caller, userId)) {
-          return ?account;
-        };
-        // If querying someone else's account, return limited public info
-        // Show credit score for lenders to make informed decisions
+        if (Principal.equal(msg.caller, userId)) { return ?account };
+        // The counterparty needs the trust signals (credit score, verification, defaults)
+        // to make a lending decision; contact and financial details stay private.
         ?{
           id = account.id;
           name = account.name;
-          email = ""; // Hide email
+          email = "";
           createdAt = account.createdAt;
           isVerified = account.isVerified;
-          creditScore = account.creditScore; // Show credit score (public for lending decisions)
-          totalBorrowed = 0; // Hide financial data
+          creditScore = account.creditScore;
+          totalBorrowed = 0;
           totalLent = 0;
           activeLoans = 0;
-          fullName = account.fullName; // Show full name for display
-          phoneNumber = null; // Hide phone
-          address = null; // Hide address
-          employmentStatus = null; // Hide employment
-          monthlyIncome = null; // Hide income
-          bankAccount = null; // Hide bank
-          identityVerified = false; // Hide verification status
+          fullName = account.fullName;
+          phoneNumber = null;
+          address = null;
+          employmentStatus = null;
+          monthlyIncome = null;
+          bankAccount = null;
+          identityVerified = account.identityVerified;
           allowPublicListing = account.allowPublicListing;
-          shareFinancialDetails = false; // Force hide financial details
-          borrowerStats = null; // Hide stats
-          lenderStats = null; // Hide stats
-          badges = []; // Hide badges
-          hasDefaulted = false; // Hide default status
+          shareFinancialDetails = false;
+          borrowerStats = null;
+          lenderStats = null;
+          badges = [];
+          hasDefaulted = account.hasDefaulted;
           defaultedLoans = [];
         }
       };
@@ -253,427 +361,294 @@ shared ({ caller = installer }) actor class LoanApp() {
     }
   };
 
-  public shared(msg) func hasAccount() : async Bool {
+  public shared query(msg) func hasAccount() : async Bool {
     userManager.hasAccount(msg.caller)
   };
 
-  // Get current loan limit for the user
-  public shared query(msg) func getMyLoanLimit() : async { maxAmount: Nat; isVerified: Bool; completedLoans: Nat; requiresCollateral: Bool } {
+  // Current borrowing limit and how much of it is already committed
+  public shared query(msg) func getMyLoanLimit() : async {
+    maxAmount : Nat; isVerified : Bool; completedLoans : Nat; requiresCollateral : Bool;
+    openExposure : Nat; availableAmount : Nat; hasDefaulted : Bool
+  } {
+    let exposure = openExposure(msg.caller);
     switch (userManager.getAccount(msg.caller)) {
       case (?account) {
         let maxAmount = getMaxLoanAmount(account);
-        let completedLoans = switch (account.borrowerStats) {
+        let completed = switch (account.borrowerStats) {
           case (?stats) { stats.completedLoans };
           case null { 0 };
         };
         {
           maxAmount = maxAmount;
           isVerified = account.identityVerified;
-          completedLoans = completedLoans;
+          completedLoans = completed;
           requiresCollateral = not account.identityVerified;
+          openExposure = exposure;
+          availableAmount = if (maxAmount > exposure) { maxAmount - exposure } else { 0 };
+          hasDefaulted = account.hasDefaulted;
         }
       };
       case null {
-        // New user defaults
         {
           maxAmount = 5_000;
           isVerified = false;
           completedLoans = 0;
           requiresCollateral = true;
+          openExposure = exposure;
+          availableAmount = if (5_000 > exposure) { 5_000 - exposure } else { 0 };
+          hasDefaulted = false;
         }
       };
     }
   };
 
   public shared(msg) func updateBorrowerProfile(
-    fullName: Text,
-    phoneNumber: Text,
-    employmentStatus: Text,
-    monthlyIncome: Nat,
-    bankAccount: Text
-  ) : async Bool {
-    if (not isAuthenticated(msg.caller)) { return false };
+    fullName : Text,
+    phoneNumber : Text,
+    employmentStatus : Text,
+    monthlyIncome : Nat,
+    bankAccount : Text
+  ) : async Res {
+    if (not isAuthenticated(msg.caller)) { return #err("Authentication required") };
 
     switch (firstTooLong([
       ("Employment status", employmentStatus, Validation.MAX_SHORT_TEXT),
       ("Bank account", bankAccount, Validation.MAX_SHORT_TEXT)
     ])) {
-      case (?_) { return false };
+      case (?err) { return #err(err) };
       case null {};
     };
-
-    // Validation
     switch (Validation.validateName(fullName)) {
-      case (?err) { return false };
+      case (?err) { return #err(err) };
       case null {};
     };
     switch (Validation.validatePhoneNumber(phoneNumber)) {
-      case (?err) { return false };
+      case (?err) { return #err(err) };
       case null {};
     };
     switch (Validation.validateMonthlyIncome(monthlyIncome)) {
-      case (?err) { return false };
+      case (?err) { return #err(err) };
       case null {};
     };
-    
-    // Auto-create account if needed
+
     userManager.autoCreateAccount(msg.caller, now());
-    // Update profile
-    userManager.updateBorrowerProfile(
-      msg.caller,
-      fullName,
-      phoneNumber,
-      employmentStatus,
-      monthlyIncome,
-      bankAccount
-    )
+    if (userManager.updateBorrowerProfile(msg.caller, fullName, phoneNumber, employmentStatus, monthlyIncome, bankAccount)) {
+      #ok("Profile saved")
+    } else {
+      #err("Account not found")
+    }
   };
 
-  // ============ LOAN MANAGEMENT ============
+  // ============ LOAN LIFECYCLE ============
+  //
+  //   PENDING --(lender funds)--> FUNDED --(both sign)--> ACTIVE
+  //   PENDING --(borrower cancels)--> CANCELLED      PENDING --(lender rejects)--> REJECTED
+  //   ACTIVE --(past due, sweep)--> INCOMPLETE       ACTIVE/INCOMPLETE --(fully repaid)--> COMPLETED
+  //   ACTIVE/INCOMPLETE --(lender marks / liquidates)--> DEFAULTED
 
+  // Returns the contract id, or "ERROR:<reason>"
   public shared(msg) func createLoanRequest(
-    amount: Nat, 
-    interestRate: Nat, 
-    duration: Nat, 
-    purpose: Text, 
-    collateralType: Text,
-    collateralAmount: Nat,
-    targetLender: Principal
+    amount : Nat,
+    interestRate : Nat,
+    duration : Nat,
+    purpose : Text,
+    collateralType : Text,
+    collateralAmount : Nat,
+    targetLender : Principal
   ) : async Text {
     let borrower = msg.caller;
     if (not isAuthenticated(borrower)) { return "ERROR:Authentication required" };
 
-    // Rate limiting
-    if (not rateLimiter.checkLimit(borrower, "create_loan", RateLimiter.LOAN_CREATION_LIMIT, now())) {
-      return "ERROR:RATE_LIMIT_EXCEEDED";
-    };
-    
-    // Comprehensive validation
+    // Validate before rate limiting so invalid input doesn't burn the quota
     switch (Validation.validateLoanRequest(amount, interestRate, duration, purpose, collateralType, collateralAmount)) {
       case (?err) { return "ERROR:" # err };
       case null {};
     };
-    
-    // Check for overflow
     if (not Validation.checkDurationOverflow(duration)) {
       return "ERROR:Duration value would cause arithmetic overflow";
     };
-    
-    // Auto-create account if needed
-    userManager.autoCreateAccount(borrower, now());
-    
-    // PHASE 1 SECURITY: Check loan limits based on user history
-    switch (userManager.getAccount(borrower)) {
-      case (?account) {
-        let maxAmount = getMaxLoanAmount(account);
-        if (amount > maxAmount) {
-          if (not account.identityVerified) {
-            return "ERROR:Unverified users can borrow up to ₱5,000. Please verify your identity to increase your limit.";
-          } else {
-            switch (account.borrowerStats) {
-              case (?_stats) {
-                return "ERROR:Your current loan limit is ₱" # Nat.toText(maxAmount) # ". Complete more loans to unlock higher limits.";
-              };
-              case null {
-                return "ERROR:Your current loan limit is ₱" # Nat.toText(maxAmount) # ". Complete more loans to unlock higher limits.";
-              };
-            };
-          };
-        };
-        
-        // PHASE 1 SECURITY: Require collateral for unverified users
-        if (not account.identityVerified and collateralType == Types.COLLATERAL_NONE) {
-          return "ERROR:Unverified users must provide collateral. Please verify your identity for unsecured loans.";
-        };
-      };
-      case null {
-        // New user - apply strictest limits
-        if (amount > 5_000) {
-          return "ERROR:New users can borrow up to ₱5,000 for their first loan.";
-        };
-        if (collateralType == Types.COLLATERAL_NONE) {
-          return "ERROR:New users must provide collateral. Please verify your identity for unsecured loans.";
-        };
-      };
+    if (Principal.isAnonymous(targetLender)) { return "ERROR:Choose a lender" };
+    if (Principal.equal(targetLender, borrower)) { return "ERROR:You cannot request a loan from yourself" };
+
+    if (not rateLimiter.checkLimit(borrower, "create_loan", RateLimiter.LOAN_CREATION_LIMIT, now())) {
+      return "ERROR:RATE_LIMIT_EXCEEDED";
     };
-    
-    // Create loan and get contract ID
-    let (_loanId, contractId) = loanManager.createLoan(
-      borrower,
-      targetLender,
-      amount,
-      interestRate,
-      duration,
-      purpose,
-      collateralType,
-      collateralAmount,
-      now()
+
+    userManager.autoCreateAccount(borrower, now());
+    let account = switch (userManager.getAccount(borrower)) {
+      case (?a) { a };
+      case null { return "ERROR:Account not found" };
+    };
+
+    if (account.hasDefaulted) {
+      return "ERROR:You have a defaulted loan and cannot borrow again.";
+    };
+    if (not account.identityVerified and collateralType == Types.COLLATERAL_NONE) {
+      return "ERROR:Unverified users must provide collateral. Ask the administrator to verify your identity for unsecured loans.";
+    };
+    if (openRequestCount(borrower) >= Validation.MAX_OPEN_REQUESTS_PER_BORROWER) {
+      return "ERROR:You have too many open requests. Cancel one or wait for a reply.";
+    };
+
+    // The limit applies to everything the borrower has committed, not to each loan alone
+    let maxAmount = getMaxLoanAmount(account);
+    let exposure = openExposure(borrower);
+    if (exposure + amount > maxAmount) {
+      let available = if (maxAmount > exposure) { maxAmount - exposure } else { 0 };
+      return "ERROR:Your borrowing limit is ₱" # Nat.toText(maxAmount) # " and ₱" # Nat.toText(available) # " is still available."
+        # (if (account.identityVerified) { " Complete more loans to unlock higher limits." } else { " Ask the administrator to verify your identity to raise it." });
+    };
+
+    let (loanId, contractId) = loanManager.createLoan(
+      borrower, targetLender, amount, interestRate, duration, purpose, collateralType, collateralAmount, now()
     );
-    
+    ignore notificationController.notifyLoanRequested(targetLender, loanId, amount, now());
     contractId
   };
 
-  // Funding lock to prevent race conditions
-  stable var fundingLocks : [(LoanId, Bool)] = [];
-  
-  func isLoanLocked(loanId: LoanId) : Bool {
-    for ((id, locked) in fundingLocks.vals()) {
-      if (id == loanId and locked) {
-        return true;
-      };
-    };
-    false
-  };
-  
-  func lockLoan(loanId: LoanId) : () {
-    fundingLocks := Array.append(fundingLocks, [(loanId, true)]);
-  };
-  
-  func unlockLoan(loanId: LoanId) : () {
-    fundingLocks := Array.filter<(LoanId, Bool)>(fundingLocks, func((id, _)) { id != loanId });
-  };
-  
-  public shared(msg) func fundLoan(loanId: LoanId) : async Bool {
+  // The addressed lender accepts the request. The term starts now; the loan
+  // becomes ACTIVE once both parties have signed.
+  public shared(msg) func fundLoan(loanId : LoanId) : async Res {
     let lender = msg.caller;
-    if (not isAuthenticated(lender)) { return false };
-    if (not rateLimiter.checkLimit(lender, "fund_loan", RateLimiter.ACTION_LIMIT, now())) { return false };
-
-    // Check if loan is already being funded (prevent race condition)
-    if (isLoanLocked(loanId)) {
-      return false; // Loan funding in progress
+    if (not isAuthenticated(lender)) { return #err("Authentication required") };
+    if (not rateLimiter.checkLimit(lender, "fund_loan", RateLimiter.ACTION_LIMIT, now())) {
+      return #err("Too many actions. Please try again later.");
     };
-    
-    // Lock the loan
-    lockLoan(loanId);
-    
-    // SECURITY: Prevent borrower from funding their own loan
+
+    let loan = switch (loanManager.getLoan(loanId)) {
+      case (?l) { l };
+      case null { return #err("Loan not found") };
+    };
+    if (Principal.equal(loan.borrower, lender)) { return #err("You cannot fund your own loan") };
+    if (not Principal.equal(loan.targetLender, lender)) { return #err("This request was addressed to another lender") };
+    if (loan.status != Types.STATUS_PENDING) { return #err("This request is no longer available") };
+    if (now() - loan.createdAt > Finance.PENDING_EXPIRY_NANOS) { return #err("This request has expired") };
+
+    userManager.autoCreateAccount(lender, now());
+    if (not loanManager.fundLoan(loanId, lender, now())) { return #err("Could not fund the loan") };
+
     switch (loanManager.getLoan(loanId)) {
-      case (?loan) {
-        if (Principal.equal(loan.borrower, lender)) {
-          unlockLoan(loanId);
-          return false; // Cannot fund your own loan
+      case (?funded) {
+        if (funded.collateralType != Types.COLLATERAL_NONE and funded.collateralAmount > 0) {
+          ignore smartContractManager.lockCollateral(funded, now());
         };
-
-        // Only the lender the request was addressed to may fund it
-        if (not Principal.equal(loan.targetLender, lender)) {
-          unlockLoan(loanId);
-          return false;
-        };
-
-        // Check if loan is already funded
-        if (loan.status != Types.STATUS_PENDING) {
-          unlockLoan(loanId);
-          return false; // Loan already funded or not available
-        };
+        ignore smartContractManager.createRepaymentSchedule(funded, now());
+        syncUser(funded.borrower);
+        syncUser(lender);
+        notify(funded.borrower, Types.NOTIF_CATEGORY_BORROWER, Types.NOTIF_LOAN_FUNDED, "Loan Funded!",
+          "Your loan request for " # Nat.toText(funded.amount) # " was accepted. Sign the agreement to activate it.", loanId, null);
+        #ok("Loan funded. Both parties must now sign.")
       };
-      case null { 
-        unlockLoan(loanId);
-        return false;
-      };
-    };
-    
-    let success = loanManager.fundLoan(loanId, lender, now());
-    
-    if (not success) { 
-      unlockLoan(loanId);
-      return false;
-    };
-    
-    // Get the funded loan for smart contract operations
-    switch (loanManager.getLoan(loanId)) {
-      case (?fundedLoan) {
-        // 1. Lock collateral in escrow
-        if (fundedLoan.collateralType != Types.COLLATERAL_NONE and fundedLoan.collateralAmount > 0) {
-          ignore smartContractManager.lockCollateral(fundedLoan, now());
-        };
-        
-        // 2. Create repayment schedule
-        ignore smartContractManager.createRepaymentSchedule(fundedLoan, now());
-
-        // 2.5 Notify borrower that loan was funded
-        ignore notificationController.notifyLoanFunded(fundedLoan.borrower, loanId, fundedLoan.amount, now());
-        
-        // 3. Activate the loan
-        ignore loanManager.activateLoan(loanId);
-        
-        // Unlock after successful funding
-        unlockLoan(loanId);
-        
-        true
-      };
-      case null { 
-        unlockLoan(loanId);
-        false;
-      };
+      case null { #err("Loan not found") };
     }
   };
 
-  // Re-export ContractAccess type
-  public type ContractAccess = Types.ContractAccess;
-
-  // Privacy-safe contract sharing (authorized)
-  public shared query(msg) func getContractDetails(contractId: Text) : async ?LoanRequest {
-    var foundLoan : ?LoanRequest = null;
-    let allLoans = loanManager.getLoans();
-    
-    for (loan in allLoans.vals()) {
-      let expectedContractId = "LOAN_" # Nat.toText(loan.id) # "_" # Principal.toText(loan.borrower);
-      if (contractId == expectedContractId) {
-        foundLoan := ?loan;
-      };
+  // Borrower withdraws a request that has not been funded
+  public shared(msg) func cancelLoanRequest(loanId : LoanId) : async Res {
+    if (not isAuthenticated(msg.caller)) { return #err("Authentication required") };
+    if (not rateLimiter.checkLimit(msg.caller, "cancel_loan", RateLimiter.ACTION_LIMIT, now())) {
+      return #err("Too many actions. Please try again later.");
     };
-    
-    switch (foundLoan) {
-      case (?loan) {
-        let isBorrower = Principal.equal(msg.caller, loan.borrower);
-        let isLender = switch (loan.lender) {
-          case (?lender) { Principal.equal(msg.caller, lender) };
-          case null { false };
-        };
-        
-        if (isBorrower or isLender or isOwner(msg.caller)) {
-          ?loan
-        } else {
-          null
+    let loan = switch (loanManager.getLoan(loanId)) {
+      case (?l) { l };
+      case null { return #err("Loan not found") };
+    };
+    if (not Principal.equal(msg.caller, loan.borrower)) { return #err("Only the borrower can cancel a request") };
+    if (loan.status != Types.STATUS_PENDING) { return #err("Only pending requests can be cancelled") };
+
+    ignore loanManager.updateLoanStatus(loanId, Types.STATUS_CANCELLED);
+    ignore loanManager.addEvent(loanId, msg.caller, Types.EVENT_CANCELLED, "cancelled by borrower", "cancel-" # Nat.toText(loanId), now());
+    #ok("Request cancelled")
+  };
+
+  // The addressed lender declines a request
+  public shared(msg) func rejectLoanRequest(loanId : LoanId, reason : Text) : async Res {
+    if (not isAuthenticated(msg.caller)) { return #err("Authentication required") };
+    switch (Validation.checkTextLength("Reason", reason, Validation.MAX_LONG_TEXT)) {
+      case (?err) { return #err(err) };
+      case null {};
+    };
+    if (not rateLimiter.checkLimit(msg.caller, "reject_loan", RateLimiter.ACTION_LIMIT, now())) {
+      return #err("Too many actions. Please try again later.");
+    };
+    let loan = switch (loanManager.getLoan(loanId)) {
+      case (?l) { l };
+      case null { return #err("Loan not found") };
+    };
+    if (not Principal.equal(msg.caller, loan.targetLender)) { return #err("Only the addressed lender can decline this request") };
+    if (loan.status != Types.STATUS_PENDING) { return #err("Only pending requests can be declined") };
+
+    ignore loanManager.updateLoanStatus(loanId, Types.STATUS_REJECTED);
+    ignore loanManager.addEvent(loanId, msg.caller, Types.EVENT_REJECTED, "declined by lender", "reject-" # Nat.toText(loanId), now());
+    ignore notificationController.notifyLoanRejected(loan.borrower, loanId, reason, now());
+    #ok("Request declined")
+  };
+
+  // Contract lookup by the id returned from createLoanRequest
+  public shared query(msg) func getContractDetails(contractId : Text) : async ?LoanRequest {
+    switch (LoanManager.parseContractId(contractId)) {
+      case (?loanId) {
+        switch (loanManager.getLoan(loanId)) {
+          case (?loan) {
+            if (LoanManager.contractIdOf(loan) == contractId and canSeeLoan(msg.caller, loan)) { ?loan } else { null }
+          };
+          case null { null };
         }
       };
       case null { null };
     }
   };
 
-  public shared(msg) func signLoan(loanId: LoanId, sigText: Text, sigHash: Text) : async Bool {
-    if (not isAuthenticated(msg.caller)) { return false };
+  // Each party signs once while the loan is FUNDED; the second signature activates it
+  public shared(msg) func signLoan(loanId : LoanId, sigText : Text, sigHash : Text) : async Res {
+    if (not isAuthenticated(msg.caller)) { return #err("Authentication required") };
     switch (firstTooLong([
       ("Signature text", sigText, Validation.MAX_LONG_TEXT),
       ("Signature hash", sigHash, Validation.MAX_SHORT_TEXT)
     ])) {
-      case (?_) { return false };
+      case (?err) { return #err(err) };
       case null {};
     };
-    if (not rateLimiter.checkLimit(msg.caller, "sign_loan", RateLimiter.ACTION_LIMIT, now())) { return false };
-
-    // Only the borrower or lender of this loan may sign it
-    var prevStatus : Text = Types.STATUS_PENDING;
-    switch (loanManager.getLoan(loanId)) {
-      case (?loan) {
-        if (not isParticipant(msg.caller, loan)) { return false };
-        prevStatus := loan.status;
-      };
-      case null { return false };
+    if (not rateLimiter.checkLimit(msg.caller, "sign_loan", RateLimiter.ACTION_LIMIT, now())) {
+      return #err("Too many actions. Please try again later.");
     };
 
-    let didSign = loanManager.signLoan(loanId, msg.caller, sigText, sigHash, now());
+    let loan = switch (loanManager.getLoan(loanId)) {
+      case (?l) { l };
+      case null { return #err("Loan not found") };
+    };
+    if (not isParticipant(msg.caller, loan)) { return #err("Only the borrower or lender can sign") };
+    if (loan.status != Types.STATUS_FUNDED) { return #err("This loan is not awaiting signatures") };
+    for (existing in loan.signatures.vals()) {
+      if (Principal.equal(existing.signer, msg.caller)) { return #err("You have already signed") };
+    };
 
-    // If the loan transitioned to ACTIVE, increment active loans for borrower and lender
-    if (didSign) {
-      switch (loanManager.getLoan(loanId)) {
-        case (?updated) {
-          if (updated.status == Types.STATUS_ACTIVE and prevStatus != Types.STATUS_ACTIVE) {
-            // Increment borrower's active loans
-            ignore userManager.updateActiveLoans(updated.borrower, 1);
-            // Increment lender's active loans if present
-            switch (updated.lender) {
-              case (?lnr) { ignore userManager.updateActiveLoans(lnr, 1) };
-              case null {};
-            };
-            // Recompute borrower stats after activation
-            let borrowerPrincipal = updated.borrower;
-            let loanIds = loanManager.listLoansFor(borrowerPrincipal);
-            var activeCount : Nat = 0;
-            var completedCount : Nat = 0;
-            var defaultedCount : Nat = 0;
-            var totalAmountBorrowed : Nat = 0;
-            var totalLoansReceived : Nat = 0;
-            var lastBorrowedAt : ?Timestamp = null;
-            for (lid in loanIds.vals()) {
-              switch (loanManager.getLoan(lid)) {
-                case (?l) {
-                  if (Principal.equal(l.borrower, borrowerPrincipal)) {
-                    totalLoansReceived += 1;
-                    totalAmountBorrowed += l.amount;
-                    if (l.status == Types.STATUS_ACTIVE or l.status == Types.STATUS_FUNDED) { activeCount += 1 };
-                    if (l.status == Types.STATUS_COMPLETED) { completedCount += 1 };
-                    if (l.status == Types.STATUS_DEFAULTED) { defaultedCount += 1 };
-                    let ts = l.createdAt;
-                    switch (lastBorrowedAt) { case (?prev) { if (ts > prev) { lastBorrowedAt := ?ts } }; case null { lastBorrowedAt := ?ts } };
-                  };
-                };
-                case null {};
-              };
-            };
-            ignore userManager.setBorrowerStats(borrowerPrincipal, {
-              totalLoansReceived = totalLoansReceived;
-              totalAmountBorrowed = totalAmountBorrowed;
-              activeLoans = activeCount;
-              completedLoans = completedCount;
-              defaultedLoans = defaultedCount;
-              onTimePaymentRatio = 0;
-              latePayments = 0;
-              disputes = 0;
-              averageRepaymentTime = 0;
-              lastBorrowedAt = lastBorrowedAt;
-            });
+    if (not loanManager.signLoan(loanId, msg.caller, sigText, sigHash, now())) {
+      return #err("Could not record the signature");
+    };
+
+    switch (loanManager.getLoan(loanId)) {
+      case (?updated) {
+        if (updated.status == Types.STATUS_ACTIVE) {
+          syncUser(updated.borrower);
+          switch (updated.lender) {
+            case (?lnr) { syncUser(lnr) };
+            case null {};
           };
-        };
-        case null {};
+          #ok("Signed. The loan is now active.")
+        } else {
+          #ok("Signed. Waiting for the other party.")
+        }
       };
-    };
-
-    didSign
-  };
-
-  public shared(msg) func repayLoan(loanId: LoanId, amount: Nat, note: Text, eventHash: Text) : async Bool {
-    switch (firstTooLong([("Note", note, Validation.MAX_LONG_TEXT), ("Event hash", eventHash, Validation.MAX_SHORT_TEXT)])) {
-      case (?_) { return false };
-      case null {};
-    };
-    if (not rateLimiter.checkLimit(msg.caller, "repay_loan", RateLimiter.ACTION_LIMIT, now())) { return false };
-    switch (loanManager.getLoan(loanId)) {
-      case (?loan) {
-        if (not Principal.equal(msg.caller, loan.borrower)) { return false };
-        if (loan.status != Types.STATUS_ACTIVE and loan.status != Types.STATUS_INCOMPLETE) { return false };
-        loanManager.addRepayment(loanId, msg.caller, amount, note, eventHash, now())
-      };
-      case null { false };
+      case null { #err("Loan not found") };
     }
   };
 
-  // Submit a payment for lender confirmation (face-to-face payments)
-  public shared(msg) func submitPaymentForConfirmation(loanId: LoanId, amount: Nat, note: Text) : async Bool {
-    if (Text.size(note) > Validation.MAX_LONG_TEXT) { return false };
-    if (not rateLimiter.checkLimit(msg.caller, "submit_payment", RateLimiter.ACTION_LIMIT, now())) { return false };
-    switch (loanManager.getLoan(loanId)) {
-      case (?loan) {
-        if (not Principal.equal(msg.caller, loan.borrower)) { return false };
-        if (loan.status != Types.STATUS_ACTIVE and loan.status != Types.STATUS_INCOMPLETE) { return false };
-        loanManager.addEvent(loanId, msg.caller, "PAYMENT_PENDING", Text.concat("Amount: ", Nat.toText(amount)) # " | Note: " # note, "", now())
-      };
-      case null { false };
-    }
-  };
-
-  // Lender confirms a pending payment
-  public shared(msg) func confirmPayment(loanId: LoanId, amount: Nat, eventHash: Text) : async Bool {
-    // Verify caller is the lender
-    switch (loanManager.getLoan(loanId)) {
-      case (?loan) {
-        let isLender = switch (loan.lender) {
-          case (?lender) { Principal.equal(msg.caller, lender) };
-          case null { false };
-        };
-        
-        if (not isLender) { return false };
-        
-        // Add the confirmed repayment
-        loanManager.addRepayment(loanId, msg.caller, amount, "Confirmed by lender", eventHash, now())
-      };
-      case null { false };
-    }
-  };
-
-  public shared(msg) func addEvent(loanId: LoanId, kind: Text, payload: Text, eventHash: Text) : async Bool {
+  // Participants may attach free-form notes to the history. Only NOTE events are
+  // accepted: other kinds are written by the canister itself and cannot be forged.
+  public shared(msg) func addEvent(loanId : LoanId, kind : Text, payload : Text, eventHash : Text) : async Bool {
+    if (kind != Types.EVENT_NOTE) { return false };
     switch (firstTooLong([
-      ("Event kind", kind, Validation.MAX_SHORT_TEXT),
       ("Payload", payload, Validation.MAX_LONG_TEXT),
       ("Event hash", eventHash, Validation.MAX_SHORT_TEXT)
     ])) {
@@ -684,216 +659,83 @@ shared ({ caller = installer }) actor class LoanApp() {
     switch (loanManager.getLoan(loanId)) {
       case (?loan) {
         if (not isParticipant(msg.caller, loan)) { return false };
+        if (loan.events.size() >= Validation.MAX_EVENTS_PER_LOAN) { return false };
         loanManager.addEvent(loanId, msg.caller, kind, payload, eventHash, now())
       };
       case null { false };
     }
   };
 
-  // Query with authorization - only borrower or lender can see loan details
-  public shared query(msg) func getLoan(loanId: LoanId) : async ?Loan {
+  // ============ LOAN QUERIES ============
+
+  public shared query(msg) func getLoan(loanId : LoanId) : async ?Loan {
     switch (loanManager.getLoan(loanId)) {
-      case (?loan) {
-        // Only borrower, lender, or owner can view
-        if (Principal.equal(msg.caller, loan.borrower) or 
-            isLender(msg.caller, loan.lender) or
-            isOwner(msg.caller)) {
-          ?loan
-        } else {
-          null
-        }
-      };
+      case (?loan) { if (canSeeLoan(msg.caller, loan)) { ?loan } else { null } };
       case null { null };
     }
   };
 
-  // Query with authorization - users can only list their own loans
-  public shared query(msg) func listLoansFor(principal: Principal) : async [LoanId] {
-    // Users can only list their own loans unless owner
-    if (not Principal.equal(msg.caller, principal) and not isOwner(msg.caller)) {
-      return [];
-    };
+  // Users can only list their own loans unless owner
+  public shared query(msg) func listLoansFor(principal : Principal) : async [LoanId] {
+    if (not Principal.equal(msg.caller, principal) and not isOwner(msg.caller)) { return [] };
     loanManager.listLoansFor(principal)
   };
 
-  // Query with authorization - returns only public loans (status=pending) or all for owner
+  // Loans the caller is party to, including requests addressed to them. Requests
+  // are private to borrower and addressed lender; there is no public marketplace.
   public shared query(msg) func listAllLoans() : async [Loan] {
     let allLoans = loanManager.getLoans();
-    if (isOwner(msg.caller)) {
-      return allLoans;
-    };
-    // Filter to only show pending loans (marketplace) and caller's own loans
-    Array.filter<Loan>(allLoans, func(loan: Loan) : Bool {
-      loan.status == Types.STATUS_PENDING or
-      Principal.equal(msg.caller, loan.borrower) or
-      Principal.equal(msg.caller, loan.targetLender) or
-      isLender(msg.caller, loan.lender)
+    if (isOwner(msg.caller)) { return allLoans };
+    Array.filter<Loan>(allLoans, func(loan : Loan) : Bool {
+      canSeeLoan(msg.caller, loan)
     })
   };
 
-  // Query with authorization - only involved parties can verify hashes
-  public shared query(msg) func verifyEventHash(loanId: LoanId, eventId: Nat, expectedHash: Text) : async Bool {
+  public shared query(msg) func verifyEventHash(loanId : LoanId, eventId : Nat, expectedHash : Text) : async Bool {
     switch (loanManager.getLoan(loanId)) {
       case (?loan) {
-        if (Principal.equal(msg.caller, loan.borrower) or
-            isLender(msg.caller, loan.lender) or
-            isOwner(msg.caller)) {
-          loanManager.verifyEventHash(loanId, eventId, expectedHash)
-        } else { false }
+        if (canSee(msg.caller, loan)) { loanManager.verifyEventHash(loanId, eventId, expectedHash) } else { false }
       };
       case null { false };
     }
   };
 
-  // ============ SMART CONTRACT ENFORCEMENT FUNCTIONS ============
+  // ============ SMART CONTRACT RECORDS ============
 
-  public shared(msg) func lockCollateral(loanId: LoanId) : async Bool {
+  public shared query(msg) func getContractActions(loanId : LoanId) : async [SmartContractAction] {
     switch (loanManager.getLoan(loanId)) {
-      case (?loan) {
-        // Only lender can lock collateral
-        switch (loan.lender) {
-          case (?lender) {
-            if (not Principal.equal(msg.caller, lender)) { return false };
-            smartContractManager.lockCollateral(loan, now())
-          };
-          case null { false };
-        }
-      };
-      case null { false };
-    }
-  };
-
-  // Only borrower, lender, or owner can create repayment schedule
-  public shared(msg) func createRepaymentSchedule(loanId: LoanId) : async Bool {
-    switch (loanManager.getLoan(loanId)) {
-      case (?loan) {
-        if (not (Principal.equal(msg.caller, loan.borrower) or
-                 isLender(msg.caller, loan.lender) or
-                 isOwner(msg.caller))) {
-          return false;
-        };
-      };
-      case null { return false };
-    };
-    switch (loanManager.getLoan(loanId)) {
-      case (?loan) {
-        smartContractManager.createRepaymentSchedule(loan, now())
-      };
-      case null { false };
-    }
-  };
-
-  // Wrapper to handle status updates with credit score effects
-  func updateLoanStatusWithEffects(loanId: LoanId, newStatus: Text) : Bool {
-    let loan = loanManager.getLoan(loanId);
-    switch (loan) {
-      case (?loanData) {
-        // If changing to INCOMPLETE, deduct credit score
-        if (newStatus == Types.STATUS_INCOMPLETE and loanData.status != Types.STATUS_INCOMPLETE) {
-          switch (userManager.getAccount(loanData.borrower)) {
-            case (?borrowerAccount) {
-              // Deduct 30 points for INCOMPLETE status
-              let newScore = if (borrowerAccount.creditScore > 30) {
-                Nat.sub(borrowerAccount.creditScore, 30)
-              } else {
-                0
-              };
-              ignore userManager.updateCreditScore(loanData.borrower, newScore);
-            };
-            case null {};
-          };
-        };
-        loanManager.updateLoanStatus(loanId, newStatus)
-      };
-      case null { false };
-    };
-  };
-
-  // System function - only owner/admin can call
-  public shared(msg) func checkOverduePayments() : async [LoanId] {
-    if (not isOwner(msg.caller)) {
-      return [];
-    };
-    smartContractManager.checkOverduePayments(
-      loanManager.getLoans,
-      updateLoanStatusWithEffects,
-      now()
-    )
-  };
-
-  // Only lender or owner can liquidate collateral
-  public shared(msg) func liquidateCollateral(loanId: LoanId) : async Bool {
-    switch (loanManager.getLoan(loanId)) {
-      case (?loan) {
-        if (not (isLender(msg.caller, loan.lender) or isOwner(msg.caller))) {
-          return false;
-        };
-        // Only loans still in repayment can be liquidated (never COMPLETED/DEFAULTED/PENDING)
-        if (loan.status != Types.STATUS_ACTIVE and loan.status != Types.STATUS_INCOMPLETE) {
-          return false;
-        };
-      };
-      case null { return false };
-    };
-    smartContractManager.liquidateCollateral(loanId, loanManager.updateLoanStatus, now())
-  };
-
-  // Query with authorization - only involved parties can see actions
-  public shared query(msg) func getContractActions(loanId: LoanId) : async [SmartContractAction] {
-    switch (loanManager.getLoan(loanId)) {
-      case (?loan) {
-        if (Principal.equal(msg.caller, loan.borrower) or
-            isLender(msg.caller, loan.lender) or
-            isOwner(msg.caller)) {
-          smartContractManager.getContractActions(loanId)
-        } else { [] }
-      };
+      case (?loan) { if (canSee(msg.caller, loan)) { smartContractManager.getContractActions(loanId) } else { [] } };
       case null { [] };
     }
   };
 
-  // Query with authorization - only involved parties can see collateral
-  public shared query(msg) func getCollateralStatus(loanId: LoanId) : async ?CollateralEscrow {
+  public shared query(msg) func getCollateralStatus(loanId : LoanId) : async ?CollateralEscrow {
     switch (loanManager.getLoan(loanId)) {
-      case (?loan) {
-        if (Principal.equal(msg.caller, loan.borrower) or
-            isLender(msg.caller, loan.lender) or
-            isOwner(msg.caller)) {
-          smartContractManager.getCollateralStatus(loanId)
-        } else { null }
-      };
+      case (?loan) { if (canSee(msg.caller, loan)) { smartContractManager.getCollateralStatus(loanId) } else { null } };
       case null { null };
     }
   };
 
-  // Query with authorization - only involved parties can see schedule
-  public shared query(msg) func getRepaymentSchedule(loanId: LoanId) : async ?RepaymentSchedule {
+  public shared query(msg) func getRepaymentSchedule(loanId : LoanId) : async ?RepaymentSchedule {
     switch (loanManager.getLoan(loanId)) {
-      case (?loan) {
-        if (Principal.equal(msg.caller, loan.borrower) or
-            isLender(msg.caller, loan.lender) or
-            isOwner(msg.caller)) {
-          smartContractManager.getRepaymentSchedule(loanId)
-        } else { null }
-      };
+      case (?loan) { if (canSee(msg.caller, loan)) { smartContractManager.getRepaymentSchedule(loanId) } else { null } };
       case null { null };
     }
   };
 
-  // ============ REPAYMENT LOGGING SYSTEM ============
+  // ============ REPAYMENTS ============
 
-  // Borrower logs a repayment
+  // Borrower logs a payment made off-chain; the lender must confirm it
   public shared(msg) func logRepayment(
-    loanId: LoanId,
-    amount: Nat,
-    paymentMethod: Text,
-    evidenceUrl: ?Text,
-    evidenceHash: ?Text,
-    notes: Text
+    loanId : LoanId,
+    amount : Nat,
+    paymentMethod : Text,
+    evidenceUrl : ?Text,
+    evidenceHash : ?Text,
+    notes : Text
   ) : async { #ok : Text; #err : Text } {
     if (not isAuthenticated(msg.caller)) { return #err("Authentication required") };
 
-    // Bound free-form inputs before they are stored
     switch (firstTooLong([
       ("Payment method", paymentMethod, Validation.MAX_SHORT_TEXT),
       ("Notes", notes, Validation.MAX_LONG_TEXT)
@@ -920,367 +762,189 @@ shared ({ caller = installer }) actor class LoanApp() {
       case null {};
     };
 
-    // Rate limiting
     if (not rateLimiter.checkLimit(msg.caller, "log_repayment", RateLimiter.REPAYMENT_SUBMISSION_LIMIT, now())) {
       return #err("Rate limit exceeded. Please try again later.");
     };
-    
-    // Check if loan exists and is ACTIVE (both parties signed)
-    switch (loanManager.getLoan(loanId)) {
-      case (?loan) {
-        // Validate repayment amount
-        switch (Validation.validateRepaymentAmount(amount, loan.amount)) {
-          case (?err) { return #err(err) };
-          case null {};
-        };
-        
-        // Check if loan is ACTIVE (both borrower and lender have signed)
-        if (loan.status != Types.STATUS_ACTIVE and loan.status != Types.STATUS_INCOMPLETE) {
-          return #err("Loan must be active to log repayments.");
-        };
-        
-        // Check if caller is the borrower
-        if (not Principal.equal(msg.caller, loan.borrower)) {
-          return #err("Only the borrower can log repayments");
-        };
-        
-        // Data integrity: Check if total repaid would exceed reasonable amount
-        let currentRepaid = repaymentController.getConfirmedTotal(loanId);
-        let totalWithNewPayment = currentRepaid + amount;
-        let maxReasonablePayment = loan.amount * 3; // Principal + up to 200% interest
-        
-        if (totalWithNewPayment > maxReasonablePayment) {
-          return #err("Total repayments would exceed reasonable amount");
-        };
-        
-        let repaymentId = repaymentController.logRepayment(
-          loanId,
-          msg.caller,
-          amount,
-          paymentMethod,
-          evidenceUrl,
-          evidenceHash,
-          notes,
-          now()
-        );
 
-        // Notify lender
-        switch (loan.lender) {
-          case (?lender) {
-            ignore notificationController.notifyRepaymentSubmitted(lender, loanId, repaymentId, amount, now());
-          };
-          case null {};
-        };
-
-        #ok(repaymentId)
-      };
-      case null {
-        #err("Loan not found")
-      };
+    let loan = switch (loanManager.getLoan(loanId)) {
+      case (?l) { l };
+      case null { return #err("Loan not found") };
     };
+    if (not Principal.equal(msg.caller, loan.borrower)) { return #err("Only the borrower can log repayments") };
+    if (not acceptsRepayments(loan.status)) { return #err("This loan is not open for repayments.") };
+
+    if (amount == 0) { return #err("Repayment amount must be greater than 0") };
+    if (repaymentController.getLogCount(loanId) >= Validation.MAX_REPAYMENT_LOGS_PER_LOAN) {
+      return #err("This loan has reached its repayment log limit");
+    };
+    if (repaymentController.getUnsettledCount(loanId) >= Validation.MAX_UNSETTLED_LOGS_PER_LOAN) {
+      return #err("Too many repayments are waiting for the lender. Wait for a response.");
+    };
+
+    // What is already confirmed or awaiting a decision counts against what is owed
+    let owed = Finance.owedAt(loan, now());
+    let committed = repaymentController.getConfirmedTotal(loanId) + repaymentController.getUnsettledTotal(loanId);
+    if (committed + amount > owed) {
+      let remaining = if (owed > committed) { owed - committed } else { 0 };
+      return #err("That is more than is still owed. Remaining: ₱" # Nat.toText(remaining));
+    };
+
+    let repaymentId = repaymentController.logRepayment(
+      loanId, msg.caller, amount, paymentMethod, evidenceUrl, evidenceHash, notes, now()
+    );
+
+    switch (loan.lender) {
+      case (?lender) {
+        ignore notificationController.notifyRepaymentSubmitted(lender, loanId, repaymentId, amount, now());
+      };
+      case null {};
+    };
+
+    #ok(repaymentId)
   };
 
-  // Lender confirms repayment
-  public shared(msg) func confirmRepayment(repaymentId: Text, notes: Text) : async { #ok : Text; #err : Text } {
+  // Lookup shared by the lender's repayment actions
+  type LenderContext = { #ok : (RepaymentLog, Loan); #err : Text };
+
+  private func lenderContext(caller : Principal, repaymentId : Text) : LenderContext {
+    switch (repaymentController.getRepaymentLog(repaymentId)) {
+      case null { #err("Repayment log not found") };
+      case (?log) {
+        switch (loanManager.getLoan(log.loanId)) {
+          case null { #err("Loan not found") };
+          case (?loan) {
+            switch (loan.lender) {
+              case null { #err("Loan has no lender") };
+              case (?lender) {
+                if (Principal.equal(caller, lender)) { #ok((log, loan)) } else { #err("Only the lender can respond to repayments") }
+              };
+            }
+          };
+        }
+      };
+    }
+  };
+
+  // Mark a loan COMPLETED: release collateral, refresh both users' records, reward the borrower
+  private func completeLoan(loan : Loan, actor_ : Principal, t : Timestamp) {
+    ignore loanManager.updateLoanStatus(loan.id, Types.STATUS_COMPLETED);
+    ignore loanManager.addEvent(loan.id, actor_, Types.EVENT_COMPLETED, "fully repaid", "completed-" # Nat.toText(loan.id), t);
+    ignore smartContractManager.releaseCollateral(loan.id, t);
+    ignore userManager.adjustCreditScore(loan.borrower, 50);
+    syncUser(loan.borrower);
+    switch (loan.lender) {
+      case (?lnr) {
+        syncUser(lnr);
+        notify(lnr, Types.NOTIF_CATEGORY_LENDER, "investment_completed", "Investment Completed",
+          "This loan has been fully repaid and marked as completed.", loan.id, null);
+      };
+      case null {};
+    };
+    notify(loan.borrower, Types.NOTIF_CATEGORY_BORROWER, "loan_completed", "Loan Completed",
+      "Your loan has been fully repaid and marked as completed.", loan.id, null);
+  };
+
+  public shared(msg) func confirmRepayment(repaymentId : Text, notes : Text) : async { #ok : Text; #err : Text } {
     if (Text.size(notes) > Validation.MAX_LONG_TEXT or Text.size(repaymentId) > Validation.MAX_SHORT_TEXT) {
       return #err("Input too long");
     };
-    // Get repayment log first to verify lender
-    switch (repaymentController.getRepaymentLog(repaymentId)) {
-      case (?log) {
-        // Get loan to verify caller is the lender
-        switch (loanManager.getLoan(log.loanId)) {
-          case (?loan) {
-            switch (loan.lender) {
-              case (?lender) {
-                if (not Principal.equal(msg.caller, lender)) {
-                  return #err("Only the lender can confirm repayments");
-                };
-                
-                let success = repaymentController.confirmRepayment(repaymentId, msg.caller, notes, now());
-                
-                if (success) {
-                  // Create event history entry for the confirmed repayment
-                  let timestamp = now();
-                  let eventHash = "repayment-confirmed:" # repaymentId # ":" # Nat.toText(log.amount) # ":" # Int.toText(timestamp);
-                  ignore loanManager.addEvent(
-                    log.loanId,
-                    msg.caller,
-                    Types.EVENT_REPAYMENT_CONFIRMED,
-                    "Repayment confirmed: id=" # repaymentId # ", amount=" # Nat.toText(log.amount) # (if (notes == "") { "" } else { ", notes=" # notes }),
-                    eventHash,
-                    timestamp
-                  );
-                  
-                  // Update loan's total repaid amount
-                  ignore loanManager.updateTotalRepaid(log.loanId, log.amount);
-
-                  // If fully repaid, mark the loan as COMPLETED
-                  switch (loanManager.getLoan(log.loanId)) {
-                    case (?updatedLoan) {
-                      // Compute total owed (principal + term interest) using rounded daily simple interest
-                      // interest = amount * rateBP * durationDays / (365 * 10000)
-                      let amountNat : Nat = updatedLoan.amount;
-                      let rateBP : Nat = updatedLoan.interestRate;
-                      let durationDaysNat : Nat = Int.abs(updatedLoan.duration);
-                      let denomNat : Nat = 365 * 10000;
-                      let interestNumeratorNat : Nat = amountNat * rateBP * durationDaysNat;
-                      let interestRoundedNat : Nat = (interestNumeratorNat + (denomNat / 2)) / denomNat; // round to nearest
-                      let totalOwed : Nat = amountNat + interestRoundedNat;
-
-                      // Confirmed total including this repayment
-                      let confirmedTotal : Nat = repaymentController.getConfirmedTotal(updatedLoan.id);
-
-                      if (confirmedTotal >= totalOwed and (updatedLoan.status == Types.STATUS_ACTIVE or updatedLoan.status == Types.STATUS_FUNDED)) {
-                        ignore loanManager.updateLoanStatus(updatedLoan.id, Types.STATUS_COMPLETED);
-                        // Return any locked collateral to the borrower
-                        ignore smartContractManager.releaseCollateral(updatedLoan.id, now());
-                        // Decrement active loan counters for both parties
-                        ignore userManager.updateActiveLoans(updatedLoan.borrower, -1);
-                        switch (updatedLoan.lender) {
-                          case (?lnr2) { ignore userManager.updateActiveLoans(lnr2, -1) };
-                          case null {};
-                        };
-                        // Recompute borrower stats after completion
-                        let borrowerPrincipal2 = updatedLoan.borrower;
-                        let loanIds2 = loanManager.listLoansFor(borrowerPrincipal2);
-                        var activeCount2 : Nat = 0;
-                        var completedCount2 : Nat = 0;
-                        var defaultedCount2 : Nat = 0;
-                        var totalAmountBorrowed2 : Nat = 0;
-                        var totalLoansReceived2 : Nat = 0;
-                        var lastBorrowedAt2 : ?Timestamp = null;
-                        for (lid2 in loanIds2.vals()) {
-                          switch (loanManager.getLoan(lid2)) {
-                            case (?l2) {
-                              if (Principal.equal(l2.borrower, borrowerPrincipal2)) {
-                                totalLoansReceived2 += 1;
-                                totalAmountBorrowed2 += l2.amount;
-                                if (l2.status == Types.STATUS_ACTIVE or l2.status == Types.STATUS_FUNDED) { activeCount2 += 1 };
-                                if (l2.status == Types.STATUS_COMPLETED) { completedCount2 += 1 };
-                                if (l2.status == Types.STATUS_DEFAULTED) { defaultedCount2 += 1 };
-                                let ts2 = l2.createdAt;
-                                switch (lastBorrowedAt2) { case (?prev2) { if (ts2 > prev2) { lastBorrowedAt2 := ?ts2 } }; case null { lastBorrowedAt2 := ?ts2 } };
-                              };
-                            };
-                            case null {};
-                          };
-                        };
-                        ignore userManager.setBorrowerStats(borrowerPrincipal2, {
-                          totalLoansReceived = totalLoansReceived2;
-                          totalAmountBorrowed = totalAmountBorrowed2;
-                          activeLoans = activeCount2;
-                          completedLoans = completedCount2;
-                          defaultedLoans = defaultedCount2;
-                          onTimePaymentRatio = 0;
-                          latePayments = 0;
-                          disputes = 0;
-                          averageRepaymentTime = 0;
-                          lastBorrowedAt = lastBorrowedAt2;
-                        });
-                        // Optional: award borrower completion bonus
-                        ignore userManager.addLoanCompletionBonus(updatedLoan.borrower);
-                        // Optional: notify both parties
-                        ignore notificationController.createNotification(
-                          updatedLoan.borrower,
-                          Types.NOTIF_CATEGORY_BORROWER,
-                          "loan_completed",
-                          "Loan Completed",
-                          "Your loan has been fully repaid and marked as completed.",
-                          ?updatedLoan.id,
-                          null,
-                          null,
-                          now()
-                        );
-                        switch (updatedLoan.lender) {
-                          case (?lnr) {
-                            ignore notificationController.createNotification(
-                              lnr,
-                              Types.NOTIF_CATEGORY_LENDER,
-                              "investment_completed",
-                              "Investment Completed",
-                              "This loan has been fully repaid and marked as completed.",
-                              ?updatedLoan.id,
-                              null,
-                              null,
-                              now()
-                            );
-                          };
-                          case null {};
-                        };
-                      };
-                    };
-                    case null {};
-                  };
-                  
-                  // Update user statistics - both borrower and lender
-                  ignore userManager.updateTotalBorrowed(loan.borrower, log.amount);
-                  ignore userManager.updateTotalLent(lender, log.amount);
-                  
-                  // Award credit bonus for on-time payment
-                  ignore userManager.addPaymentBonus(loan.borrower);
-                  
-                  // Send notification
-                  ignore notificationController.notifyRepaymentConfirmed(log.submittedBy, log.loanId, repaymentId, log.amount, now());
-                  
-                  #ok("Repayment confirmed successfully")
-                } else {
-                  #err("Failed to confirm repayment")
-                };
-              };
-              case null {
-                #err("Loan has no lender")
-              };
-            };
-          };
-          case null {
-            #err("Loan not found")
-          };
-        };
-      };
-      case null {
-        #err("Repayment log not found")
-      };
+    if (not rateLimiter.checkLimit(msg.caller, "confirm_repayment", RateLimiter.ACTION_LIMIT, now())) {
+      return #err("Too many actions. Please try again later.");
     };
+    let (log, loan) = switch (lenderContext(msg.caller, repaymentId)) {
+      case (#ok(pair)) { pair };
+      case (#err(e)) { return #err(e) };
+    };
+    if (not acceptsRepayments(loan.status)) { return #err("This loan is not open for repayments") };
+    if (not repaymentController.confirmRepayment(repaymentId, msg.caller, notes, now())) {
+      return #err("This repayment was already settled");
+    };
+
+    let t = now();
+    ignore loanManager.addEvent(
+      log.loanId, msg.caller, Types.EVENT_REPAYMENT_CONFIRMED,
+      "Repayment confirmed: id=" # repaymentId # ", amount=" # Nat.toText(log.amount) # (if (notes == "") { "" } else { ", notes=" # notes }),
+      "repayment-confirmed:" # repaymentId # ":" # Nat.toText(log.amount) # ":" # Int.toText(t),
+      t
+    );
+    ignore loanManager.updateTotalRepaid(log.loanId, log.amount);
+
+    // A payment submitted before the due date earns a small credit bonus
+    switch (loan.dueDate) {
+      case (?due) { if (log.timestamp <= due) { ignore userManager.adjustCreditScore(loan.borrower, 10) } };
+      case null {};
+    };
+
+    // Settled once the confirmed total covers what was owed when the borrower paid
+    if (repaymentController.getConfirmedTotal(loan.id) >= Finance.owedAt(loan, log.timestamp)) {
+      completeLoan(loan, msg.caller, t);
+    };
+
+    ignore notificationController.notifyRepaymentConfirmed(log.submittedBy, log.loanId, repaymentId, log.amount, t);
+    #ok("Repayment confirmed successfully")
   };
 
-  // Lender rejects repayment
-  public shared(msg) func rejectRepayment(repaymentId: Text, reason: Text) : async { #ok : Text; #err : Text } {
+  public shared(msg) func rejectRepayment(repaymentId : Text, reason : Text) : async { #ok : Text; #err : Text } {
     if (Text.size(reason) > Validation.MAX_LONG_TEXT or Text.size(repaymentId) > Validation.MAX_SHORT_TEXT) {
       return #err("Input too long");
     };
-    switch (repaymentController.getRepaymentLog(repaymentId)) {
-      case (?log) {
-        switch (loanManager.getLoan(log.loanId)) {
-          case (?loan) {
-            switch (loan.lender) {
-              case (?lender) {
-                if (not Principal.equal(msg.caller, lender)) {
-                  return #err("Only the lender can reject repayments");
-                };
-                
-                let success = repaymentController.rejectRepayment(repaymentId, msg.caller, reason, now());
-                
-                if (success) {
-                  // Record event for rejection
-                  let timestamp = now();
-                  let eventHash = "repayment-rejected:" # repaymentId # ":" # Int.toText(timestamp);
-                  ignore loanManager.addEvent(
-                    log.loanId,
-                    msg.caller,
-                    Types.EVENT_REPAYMENT_REJECTED,
-                    "Repayment rejected: id=" # repaymentId # (if (reason == "") { "" } else { ", reason=" # reason }),
-                    eventHash,
-                    timestamp
-                  );
-                  // Notify borrower
-                  ignore notificationController.createNotification(
-                    log.submittedBy,
-                    "borrower",
-                    "repayment_rejected",
-                    "Repayment Rejected",
-                    "Your repayment has been rejected by the lender. Reason: " # reason,
-                    ?log.loanId,
-                    ?repaymentId,
-                    null,
-                    now()
-                  );
-                  #ok("Repayment rejected")
-                } else {
-                  #err("Failed to reject repayment")
-                };
-              };
-              case null {
-                #err("Loan has no lender")
-              };
-            };
-          };
-          case null {
-            #err("Loan not found")
-          };
-        };
-      };
-      case null {
-        #err("Repayment log not found")
-      };
+    if (not rateLimiter.checkLimit(msg.caller, "reject_repayment", RateLimiter.ACTION_LIMIT, now())) {
+      return #err("Too many actions. Please try again later.");
     };
+    let (log, _loan) = switch (lenderContext(msg.caller, repaymentId)) {
+      case (#ok(pair)) { pair };
+      case (#err(e)) { return #err(e) };
+    };
+    if (not repaymentController.rejectRepayment(repaymentId, msg.caller, reason, now())) {
+      return #err("This repayment was already settled");
+    };
+
+    let t = now();
+    ignore loanManager.addEvent(
+      log.loanId, msg.caller, Types.EVENT_REPAYMENT_REJECTED,
+      "Repayment rejected: id=" # repaymentId # (if (reason == "") { "" } else { ", reason=" # reason }),
+      "repayment-rejected:" # repaymentId # ":" # Int.toText(t),
+      t
+    );
+    notify(log.submittedBy, Types.NOTIF_CATEGORY_BORROWER, Types.NOTIF_REPAYMENT_REJECTED, "Repayment Rejected",
+      "Your repayment has been rejected by the lender. Reason: " # reason, log.loanId, ?repaymentId);
+    #ok("Repayment rejected")
   };
 
-  // Lender disputes repayment
-  public shared(msg) func disputeRepayment(repaymentId: Text, reason: Text) : async { #ok : Text; #err : Text } {
+  // The lender flags a pending repayment as questionable. A disputed repayment can
+  // still be confirmed or rejected afterwards.
+  public shared(msg) func disputeRepayment(repaymentId : Text, reason : Text) : async { #ok : Text; #err : Text } {
     if (Text.size(reason) > Validation.MAX_LONG_TEXT or Text.size(repaymentId) > Validation.MAX_SHORT_TEXT) {
       return #err("Input too long");
     };
-    switch (repaymentController.getRepaymentLog(repaymentId)) {
-      case (?log) {
-        switch (loanManager.getLoan(log.loanId)) {
-          case (?loan) {
-            switch (loan.lender) {
-              case (?lender) {
-                if (not Principal.equal(msg.caller, lender)) {
-                  return #err("Only the lender can dispute repayments");
-                };
-                
-                let success = repaymentController.disputeRepayment(repaymentId, reason, now());
-                
-                if (success) {
-                  // Record event for dispute
-                  let timestamp = now();
-                  let eventHash = "repayment-disputed:" # repaymentId # ":" # Int.toText(timestamp);
-                  ignore loanManager.addEvent(
-                    log.loanId,
-                    msg.caller,
-                    Types.EVENT_REPAYMENT_DISPUTED,
-                    "Repayment disputed: id=" # repaymentId # (if (reason == "") { "" } else { ", reason=" # reason }),
-                    eventHash,
-                    timestamp
-                  );
-                  // Notify borrower
-                  ignore notificationController.createNotification(
-                    log.submittedBy,
-                    "borrower",
-                    "repayment_disputed",
-                    "Repayment Disputed",
-                    "Your repayment has been disputed by the lender. Reason: " # reason,
-                    ?log.loanId,
-                    ?repaymentId,
-                    null,
-                    now()
-                  );
-                  #ok("Repayment disputed")
-                } else {
-                  #err("Failed to dispute repayment")
-                };
-              };
-              case null {
-                #err("Loan has no lender")
-              };
-            };
-          };
-          case null {
-            #err("Loan not found")
-          };
-        };
-      };
-      case null {
-        #err("Repayment log not found")
-      };
+    if (not rateLimiter.checkLimit(msg.caller, "dispute_repayment", RateLimiter.ACTION_LIMIT, now())) {
+      return #err("Too many actions. Please try again later.");
     };
+    let (log, _loan) = switch (lenderContext(msg.caller, repaymentId)) {
+      case (#ok(pair)) { pair };
+      case (#err(e)) { return #err(e) };
+    };
+    if (not repaymentController.disputeRepayment(repaymentId, reason, now())) {
+      return #err("Only pending repayments can be disputed");
+    };
+
+    let t = now();
+    ignore loanManager.addEvent(
+      log.loanId, msg.caller, Types.EVENT_REPAYMENT_DISPUTED,
+      "Repayment disputed: id=" # repaymentId # (if (reason == "") { "" } else { ", reason=" # reason }),
+      "repayment-disputed:" # repaymentId # ":" # Int.toText(t),
+      t
+    );
+    notify(log.submittedBy, Types.NOTIF_CATEGORY_BORROWER, "repayment_disputed", "Repayment Disputed",
+      "Your repayment has been disputed by the lender. Reason: " # reason, log.loanId, ?repaymentId);
+    #ok("Repayment disputed")
   };
 
-  // Get repayment log by ID (authorized)
-  public shared query(msg) func getRepaymentLog(repaymentId: Text) : async ?RepaymentLog {
+  public shared query(msg) func getRepaymentLog(repaymentId : Text) : async ?RepaymentLog {
     switch (repaymentController.getRepaymentLog(repaymentId)) {
       case (?log) {
-        // Check authorization - must be borrower or lender of the loan
         switch (loanManager.getLoan(log.loanId)) {
-          case (?loan) {
-            if (Principal.equal(msg.caller, loan.borrower) or
-                isLender(msg.caller, loan.lender) or
-                isOwner(msg.caller)) {
-              ?log
-            } else { null }
-          };
+          case (?loan) { if (canSee(msg.caller, loan)) { ?log } else { null } };
           case null { null };
         }
       };
@@ -1288,259 +952,123 @@ shared ({ caller = installer }) actor class LoanApp() {
     }
   };
 
-  // Get all repayment logs for a loan (authorized)
-  public shared query(msg) func getLoanRepaymentLogs(loanId: LoanId) : async [RepaymentLog] {
+  public shared query(msg) func getLoanRepaymentLogs(loanId : LoanId) : async [RepaymentLog] {
     switch (loanManager.getLoan(loanId)) {
-      case (?loan) {
-        if (Principal.equal(msg.caller, loan.borrower) or
-            isLender(msg.caller, loan.lender) or
-            isOwner(msg.caller)) {
-          repaymentController.getLoanRepaymentLogs(loanId)
-        } else { [] }
-      };
+      case (?loan) { if (canSee(msg.caller, loan)) { repaymentController.getLoanRepaymentLogs(loanId) } else { [] } };
       case null { [] };
     }
   };
 
-  // Get confirmed repayments total (authorized)
-  public shared query(msg) func getConfirmedRepaymentTotal(loanId: LoanId) : async Nat {
+  public shared query(msg) func getConfirmedRepaymentTotal(loanId : LoanId) : async Nat {
     switch (loanManager.getLoan(loanId)) {
-      case (?loan) {
-        if (Principal.equal(msg.caller, loan.borrower) or
-            isLender(msg.caller, loan.lender) or
-            isOwner(msg.caller)) {
-          repaymentController.getConfirmedTotal(loanId)
-        } else { 0 }
-      };
+      case (?loan) { if (canSee(msg.caller, loan)) { repaymentController.getConfirmedTotal(loanId) } else { 0 } };
       case null { 0 };
     }
   };
 
-  // ============ NOTIFICATION SYSTEM ============
+  // ============ NOTIFICATIONS ============
 
-  // Get user's notifications
-  public shared(msg) func getNotifications() : async [Notification] {
+  public shared query(msg) func getNotifications() : async [Notification] {
     notificationController.getUserNotifications(msg.caller)
   };
 
-  // Get unread notification count
-  public shared(msg) func getUnreadNotificationCount() : async Nat {
+  public shared query(msg) func getUnreadNotificationCount() : async Nat {
     notificationController.getUnreadCount(msg.caller)
   };
 
-  // Mark notification as read
-  public shared(msg) func markNotificationAsRead(notifId: Text) : async Bool {
+  public shared(msg) func markNotificationAsRead(notifId : Text) : async Bool {
     notificationController.markAsRead(notifId, msg.caller)
   };
 
-  // Mark all notifications as read
   public shared(msg) func markAllNotificationsAsRead() : async Bool {
     notificationController.markAllAsRead(msg.caller)
   };
 
-  // ============ DEFAULT/LIQUIDATION SYSTEM ============
+  // ============ DEFAULT / OVERDUE ============
 
-  // Lender marks loan as defaulted
-  public shared(msg) func markLoanAsDefault(loanId: LoanId) : async Bool {
+  // The one path into DEFAULTED: status, collateral, credit score, records, notices
+  private func finalizeDefault(loan : Loan, actor_ : Principal, t : Timestamp) {
+    ignore loanManager.updateLoanStatus(loan.id, Types.STATUS_DEFAULTED);
+    ignore loanManager.addEvent(loan.id, actor_, Types.EVENT_DEFAULTED, "marked as defaulted", "default-" # Nat.toText(loan.id), t);
+    ignore smartContractManager.liquidateCollateral(loan.id, t);
+    ignore userManager.adjustCreditScore(loan.borrower, -100);
+    ignore userManager.recordDefault(loan.borrower, loan.id);
+    syncUser(loan.borrower);
+    switch (loan.lender) {
+      case (?lnr) { syncUser(lnr) };
+      case null {};
+    };
+    notify(loan.borrower, Types.NOTIF_CATEGORY_BORROWER, "loan_defaulted", "Loan Marked as Defaulted",
+      "Your loan has been marked as defaulted. Your credit score has been reduced.", loan.id, null);
+  };
+
+  // Lender declares a past-due loan defaulted
+  public shared(msg) func markLoanAsDefault(loanId : LoanId) : async Bool {
     switch (loanManager.getLoan(loanId)) {
       case (?loan) {
-        // Only lender can mark as default
-        switch (loan.lender) {
-          case (?lender) {
-            if (not Principal.equal(msg.caller, lender)) { return false };
-
-            // Only an in-repayment loan that is past its due date can be defaulted
-            if (loan.status != Types.STATUS_ACTIVE and loan.status != Types.STATUS_INCOMPLETE) { return false };
-            switch (loan.dueDate) {
-              case (?due) { if (now() <= due) { return false } };
-              case null { return false };
-            };
-
-            // Mark loan as defaulted
-            let success = loanManager.updateLoanStatus(loanId, Types.STATUS_DEFAULTED);
-            
-            if (success) {
-              // Decrement active loans since loan is no longer active
-              ignore userManager.updateActiveLoans(loan.borrower, -1);
-              ignore userManager.updateActiveLoans(lender, -1);
-              // Recompute borrower stats after default
-              let borrowerPrincipal3 = loan.borrower;
-              let loanIds3 = loanManager.listLoansFor(borrowerPrincipal3);
-              var activeCount3 : Nat = 0;
-              var completedCount3 : Nat = 0;
-              var defaultedCount3 : Nat = 0;
-              var totalAmountBorrowed3 : Nat = 0;
-              var totalLoansReceived3 : Nat = 0;
-              var lastBorrowedAt3 : ?Timestamp = null;
-              for (lid3 in loanIds3.vals()) {
-                switch (loanManager.getLoan(lid3)) {
-                  case (?l3) {
-                    if (Principal.equal(l3.borrower, borrowerPrincipal3)) {
-                      totalLoansReceived3 += 1;
-                      totalAmountBorrowed3 += l3.amount;
-                      if (l3.status == Types.STATUS_ACTIVE or l3.status == Types.STATUS_FUNDED) { activeCount3 += 1 };
-                      if (l3.status == Types.STATUS_COMPLETED) { completedCount3 += 1 };
-                      if (l3.status == Types.STATUS_DEFAULTED) { defaultedCount3 += 1 };
-                      let ts3 = l3.createdAt;
-                      switch (lastBorrowedAt3) { case (?prev3) { if (ts3 > prev3) { lastBorrowedAt3 := ?ts3 } }; case null { lastBorrowedAt3 := ?ts3 } };
-                    };
-                  };
-                  case null {};
-                };
-              };
-              ignore userManager.setBorrowerStats(borrowerPrincipal3, {
-                totalLoansReceived = totalLoansReceived3;
-                totalAmountBorrowed = totalAmountBorrowed3;
-                activeLoans = activeCount3;
-                completedLoans = completedCount3;
-                defaultedLoans = defaultedCount3;
-                onTimePaymentRatio = 0;
-                latePayments = 0;
-                disputes = 0;
-                averageRepaymentTime = 0;
-                lastBorrowedAt = lastBorrowedAt3;
-              });
-              // Apply severe credit score penalty to borrower
-              switch (userManager.getAccount(loan.borrower)) {
-                case (?borrowerAccount) {
-                  // Decrease credit score by 100 points for default
-                  let newScore = if (borrowerAccount.creditScore > 100) {
-                    Nat.sub(borrowerAccount.creditScore, 100)
-                  } else {
-                    0 // Minimum score is 0
-                  };
-                  ignore userManager.updateCreditScore(loan.borrower, newScore);
-                  
-                  // Increment defaulted loans counter
-                  ignore userManager.incrementDefaultedLoans(loan.borrower);
-                  
-                  // Send notification to borrower
-                  ignore notificationController.createNotification(
-                    loan.borrower,
-                    "borrower",
-                    "loan_defaulted",
-                    "Loan Marked as Defaulted",
-                    "Your loan has been marked as defaulted by the lender. Your credit score has been reduced.",
-                    ?loanId,
-                    null,
-                    null,
-                    now()
-                  );
-                };
-                case null {};
-              };
-            };
-
-            success
-          };
-          case null { false };
-        };
+        if (not isLender(msg.caller, loan.lender)) { return false };
+        if (loan.status != Types.STATUS_ACTIVE and loan.status != Types.STATUS_INCOMPLETE) { return false };
+        if (not Finance.isPastDue(loan, now())) { return false };
+        finalizeDefault(loan, msg.caller, now());
+        true
       };
       case null { false };
     }
   };
 
-// Check for overdue loans (system function - owner only)
-public shared(msg) func checkAndNotifyOverdueLoans() : async [LoanId] {
-  if (not isOwner(msg.caller)) {
-    return [];
-  };
-    let allLoans = loanManager.getLoans();
-    let currentTime = now();
-    var overdueLoansArray : [LoanId] = [];
-
-    // --- Fixed-Point Math Constants for high precision (Scale = 10^10) ---
-    // All financial calculations use this scale to avoid precision loss from division.
-    let FIXED_POINT_SCALE : Int = 10_000_000_000;
-    let DAYS_IN_YEAR : Int = 365;
-    let BASIS_POINT_FACTOR : Int = 10_000; // 10000 BP = 100%
-
-    // --- Protocol Parameters ---
-    let LATE_PENALTY_RATE_BP : Int = 500; // 500 BP = 5.00% annual penalty added to base APR
-
-    // Iterate through all active loans and check for overdue payments
-    for (loan in allLoans.vals()) {
-        // Only check active loans
-        if (loan.status == Types.STATUS_ACTIVE) {
-            // Calculate due date based on loan creation + duration
-            // Note: Duration is assumed to be in days (Int.abs(loan.duration)).
-            let durationInNanoseconds : Int = Int.abs(loan.duration) * 24 * 60 * 60 * 1_000_000_000;
-            // Term starts at funding; dueDate is set when the loan is funded
-            let dueDate : Int = switch (loan.dueDate) {
-              case (?d) { d };
-              case null { loan.createdAt + durationInNanoseconds };
-            };
-            
-            // Check if loan is overdue
-            if (currentTime > dueDate) {
-                // --- 1. OVERDUE TIME CALCULATION ---
-                let overdueNanoseconds = currentTime - dueDate;
-                let overdueDays = overdueNanoseconds / (24 * 60 * 60 * 1_000_000_000);
-                
-                // --- 2. PRINCIPAL AND REPAID AMOUNTS (Scaled) ---
-                // Scale amounts immediately for math stability
-                let totalPaidScaled : Int = repaymentController.getConfirmedTotal(loan.id) * FIXED_POINT_SCALE;
-                let loanAmountScaled : Int = loan.amount * FIXED_POINT_SCALE;
-                let interestRateBP : Int = loan.interestRate;
-                
-                // --- 3. CALCULATE TOTAL INTEREST OWED AT MATURITY (Scaled) ---
-                // Standard Interest Formula: (Loan Amount * APR_BP * Term Days) / (DAYS_IN_YEAR * BASIS_POINT_FACTOR)
-                let interestAmountTerm : Int = 
-                    (loanAmountScaled * interestRateBP * Int.abs(loan.duration)) / 
-                    (DAYS_IN_YEAR * BASIS_POINT_FACTOR);
-
-                // --- 4. CALCULATE LATE INTEREST (Scaled) ---
-                // Late Rate: Base APR + Penalty Rate
-                let totalDailyRateBP : Int = interestRateBP + LATE_PENALTY_RATE_BP;
-
-                // Late Interest Formula: (Loan Amount * Total Daily Rate * Overdue Days) / (DAYS_IN_YEAR * BASIS_POINT_FACTOR)
-                let lateInterest : Int = 
-                    (loanAmountScaled * totalDailyRateBP * Int.abs(overdueDays)) / 
-                    (DAYS_IN_YEAR * BASIS_POINT_FACTOR);
-
-                // --- 5. CALCULATE TOTAL OWED (Scaled) ---
-                // Total Owed = Principal + Term Interest + Late Interest
-                let totalOwedScaled : Int = loanAmountScaled + interestAmountTerm + lateInterest;
-                
-                // Check if there's still balance remaining (Scaled comparison)
-                if (totalPaidScaled < totalOwedScaled) {
-                    overdueLoansArray := Array.append(overdueLoansArray, [loan.id]);
-                    
-                    // Send notification to borrower about overdue payment
-                    ignore notificationController.createNotification(
-                        loan.borrower,
-                        "borrower",
-                        "payment_overdue",
-                        "Payment Overdue",
-                        "Your loan payment is " # Nat.toText(Int.abs(overdueDays)) # " days overdue. Please make a payment as soon as possible.",
-                        ?loan.id,
-                        null,
-                        null,
-                        currentTime
-                    );
-                    
-                    // Notify lender as well
-                    switch (loan.lender) {
-                        case (?lender) {
-                            ignore notificationController.createNotification(
-                                lender,
-                                "lender",
-                                "borrower_overdue",
-                                "Borrower Payment Overdue",
-                                "Loan #" # Nat.toText(loan.id) # " is " # Nat.toText(Int.abs(overdueDays)) # " days overdue.",
-                                ?loan.id,
-                                null,
-                                null,
-                                currentTime
-                            );
-                        };
-                        case null {};
-                    };
-                };
-            };
+  // Lender (or owner) takes the collateral once a loan is 7+ days past due
+  public shared(msg) func liquidateCollateral(loanId : LoanId) : async Bool {
+    switch (loanManager.getLoan(loanId)) {
+      case (?loan) {
+        if (not (isLender(msg.caller, loan.lender) or isOwner(msg.caller))) { return false };
+        if (loan.status != Types.STATUS_ACTIVE and loan.status != Types.STATUS_INCOMPLETE) { return false };
+        switch (loan.dueDate) {
+          case (?due) { if (now() - due < Finance.LIQUIDATION_GRACE_NANOS) { return false } };
+          case null { return false };
         };
-    };
-
-    overdueLoansArray 
+        finalizeDefault(loan, msg.caller, now());
+        true
+      };
+      case null { false };
+    }
   };
+
+  // Move ACTIVE loans past their due date to INCOMPLETE (still accepting payments).
+  // Each loan transitions once, so the penalty and the notices are sent once.
+  private func runOverdueSweep(t : Timestamp) : [LoanId] {
+    let moved = Buffer.Buffer<LoanId>(0);
+    for (loan in loanManager.getLoans().vals()) {
+      if (loan.status == Types.STATUS_ACTIVE and Finance.isPastDue(loan, t)) {
+        ignore loanManager.updateLoanStatus(loan.id, Types.STATUS_INCOMPLETE);
+        ignore loanManager.addEvent(loan.id, loan.borrower, Types.EVENT_OVERDUE, "past due date", "overdue-" # Nat.toText(loan.id), t);
+        smartContractManager.recordAction(loan.id, Types.ACTION_APPLY_PENALTY,
+          "Loan is past due. Late charges accrue daily at the loan rate + 5%.", t);
+        ignore userManager.adjustCreditScore(loan.borrower, -30);
+        syncUser(loan.borrower);
+        notify(loan.borrower, Types.NOTIF_CATEGORY_BORROWER, "payment_overdue", "Payment Overdue",
+          "Your loan is past its due date. Please repay as soon as possible; late charges are accruing.", loan.id, null);
+        switch (loan.lender) {
+          case (?lnr) {
+            notify(lnr, Types.NOTIF_CATEGORY_LENDER, "borrower_overdue", "Borrower Payment Overdue",
+              "Loan #" # Nat.toText(loan.id) # " is past its due date.", loan.id, null);
+          };
+          case null {};
+        };
+        moved.add(loan.id);
+      };
+    };
+    Buffer.toArray(moved)
+  };
+
+  // Owner can run the sweep on demand; it also runs daily on a timer
+  public shared(msg) func checkOverduePayments() : async [LoanId] {
+    if (not isOwner(msg.caller)) { return [] };
+    runOverdueSweep(now())
+  };
+
+  // Timers do not survive upgrades, but this statement runs again on every install
+  // and upgrade, so the daily sweep is always re-armed.
+  ignore Timer.recurringTimer<system>(#seconds(86_400), func() : async () {
+    ignore runOverdueSweep(now());
+  });
 };

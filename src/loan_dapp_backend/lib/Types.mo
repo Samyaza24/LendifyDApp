@@ -37,14 +37,6 @@ module {
     defaultedLoans: [LoanId]; // List of defaulted loan IDs
   };
 
-  // Privacy settings
-  public type PrivacySettings = {
-    showInMarketplace: Bool;
-    showPurpose: Bool;
-    showBorrowerRating: Bool;
-    requireLenderVerification: Bool;
-  };
-
   // Event type
   public type Event = {
     id: Nat;
@@ -191,20 +183,20 @@ module {
   // Alias for backward compatibility
   public type Loan = LoanRequest;
 
-  // Contract access type
-  public type ContractAccess = {
-    contractId: Text;
-    accessKey: ?Text;
-    expiresAt: ?Timestamp;
-    sharedBy: Principal;
-    sharedWith: ?Principal;
+  // Admin view of a user (owner-only listing)
+  public type AdminUserView = {
+    id: Principal;
+    name: Text;
+    createdAt: Timestamp;
+    identityVerified: Bool;
+    creditScore: Nat;
   };
 
   // Loan status constants
   public let STATUS_PENDING = "PENDING";
-  public let STATUS_UNDER_REVIEW = "UNDER_REVIEW";
-  public let STATUS_APPROVED = "APPROVED";
-  public let STATUS_FUNDED = "FUNDED";
+  public let STATUS_CANCELLED = "CANCELLED"; // withdrawn by the borrower while pending
+  public let STATUS_REJECTED = "REJECTED"; // declined by the target lender while pending
+  public let STATUS_FUNDED = "FUNDED"; // accepted by the lender, awaiting both signatures
   public let STATUS_ACTIVE = "ACTIVE";
   public let STATUS_OVERDUE = "OVERDUE";
   public let STATUS_INCOMPLETE = "INCOMPLETE"; // Past due date but still accepting payments
@@ -222,6 +214,12 @@ module {
   public let EVENT_REPAYMENT_REJECTED = "REPAYMENT_REJECTED";
   public let EVENT_REPAYMENT_DISPUTED = "REPAYMENT_DISPUTED";
   public let EVENT_DISPUTE = "DISPUTE";
+  public let EVENT_NOTE = "NOTE"; // the only kind participants may add themselves
+  public let EVENT_CANCELLED = "CANCELLED";
+  public let EVENT_REJECTED = "REJECTED";
+  public let EVENT_OVERDUE = "OVERDUE";
+  public let EVENT_DEFAULTED = "DEFAULTED";
+  public let EVENT_COMPLETED = "COMPLETED";
 
   // Risk levels
   public let RISK_LOW = "LOW";

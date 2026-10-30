@@ -90,7 +90,7 @@ module {
     ) : Bool {
       switch (repaymentLogs.get(repaymentId)) {
         case (?log) {
-          if (log.status != Types.REPAYMENT_STATUS_PENDING) {
+          if (not isUnsettled(log)) {
             return false; // Already processed
           };
 
@@ -132,7 +132,7 @@ module {
     ) : Bool {
       switch (repaymentLogs.get(repaymentId)) {
         case (?log) {
-          if (log.status != Types.REPAYMENT_STATUS_PENDING) {
+          if (not isUnsettled(log)) {
             return false;
           };
 
@@ -231,15 +231,34 @@ module {
       total
     };
 
-    // Get count of confirmed repayments for a user
-    public func getUserConfirmedRepaymentCount(userId: Principal) : Nat {
+    // Logs still awaiting a final lender decision: pending, or disputed (a
+    // disputed log can later be confirmed or rejected)
+    func isUnsettled(log: RepaymentLog) : Bool {
+      log.status == Types.REPAYMENT_STATUS_PENDING or log.status == Types.REPAYMENT_STATUS_DISPUTED
+    };
+
+    // Total amount of unsettled logs for a loan
+    public func getUnsettledTotal(loanId: LoanId) : Nat {
+      var total: Nat = 0;
+      for (log in getLoanRepaymentLogs(loanId).vals()) {
+        if (isUnsettled(log)) { total += log.amount };
+      };
+      total
+    };
+
+    public func getUnsettledCount(loanId: LoanId) : Nat {
       var count: Nat = 0;
-      for ((_, log) in repaymentLogs.entries()) {
-        if (Principal.equal(log.submittedBy, userId) and log.status == Types.REPAYMENT_STATUS_CONFIRMED) {
-          count += 1;
-        };
+      for (log in getLoanRepaymentLogs(loanId).vals()) {
+        if (isUnsettled(log)) { count += 1 };
       };
       count
+    };
+
+    public func getLogCount(loanId: LoanId) : Nat {
+      switch (loanRepaymentIndex.get(loanId)) {
+        case (?ids) { ids.size() };
+        case null { 0 };
+      }
     };
 
     // Export data for stable storage
