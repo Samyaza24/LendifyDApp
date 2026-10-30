@@ -45,7 +45,9 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  if (url.pathname.startsWith('/assets/')) {
+  // Only Vite's content-hashed bundles (e.g. /assets/index-3d171c3c.js) are safe to
+  // cache forever; other files under /assets (the logo) keep their name when edited.
+  if (/^\/assets\/.+-[0-9a-f]{8}\.(js|css)$/.test(url.pathname)) {
     event.respondWith(
       caches.match(request).then((cached) => {
         if (cached) return cached;

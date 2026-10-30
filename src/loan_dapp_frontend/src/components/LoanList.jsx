@@ -14,7 +14,7 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
   const [profiles, setProfiles] = useState({}); // Store counterparty profiles by principal
   const [loadError, setLoadError] = useState(null);
   const [toast, setToast] = useState(null);
-  const [cancelLoanId, setCancelLoanId] = useState(null);
+  const [cancelTarget, setCancelTarget] = useState(null); // { id, asLender }
 
   async function load() {
     setLoading(true);
@@ -55,11 +55,15 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
   }
 
   async function handleCancel() {
-    const id = cancelLoanId;
-    setCancelLoanId(null);
+    const { id, asLender } = cancelTarget;
+    setCancelTarget(null);
     try {
-      unwrapResult(await getActor().cancelLoanRequest(BigInt(id)));
-      setToast({ message: "Loan request cancelled.", type: "success" });
+      // The borrower cancels; the addressed lender declines (both only until the agreement is signed)
+      const actor = getActor();
+      unwrapResult(asLender
+        ? await actor.rejectLoanRequest(BigInt(id), "")
+        : await actor.cancelLoanRequest(BigInt(id)));
+      setToast({ message: asLender ? "You withdrew from the agreement." : "Loan request cancelled.", type: "success" });
       await load();
     } catch (err) {
       setToast({ message: friendlyError(err, "Could not cancel the request."), type: "error" });
@@ -138,11 +142,13 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
   return (
     <div style={{ padding: '20px' }}>
       {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
-      {cancelLoanId !== null && (
+      {cancelTarget && (
         <ConfirmModal
-          message="Cancel this loan request? The lender will no longer be able to fund it."
+          message={cancelTarget.asLender
+            ? "Withdraw from this agreement? The borrower will be told and the loan will be closed."
+            : "Cancel this loan? It will be closed before it becomes active."}
           onConfirm={handleCancel}
-          onCancel={() => setCancelLoanId(null)}
+          onCancel={() => setCancelTarget(null)}
         />
       )}
       <div style={{
@@ -424,9 +430,9 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
                 </div>
               </div>
 
-              {isBorrower && ln.status === 'PENDING' && (
+              {((isBorrower && (ln.status === 'PENDING' || ln.status === 'FUNDED')) || (!isBorrower && ln.status === 'FUNDED')) && (
                 <button
-                  onClick={(e) => { e.stopPropagation(); setCancelLoanId(ln.id.toString()); }}
+                  onClick={(e) => { e.stopPropagation(); setCancelTarget({ id: ln.id.toString(), asLender: !isBorrower }); }}
                   style={{
                     width: '100%',
                     marginBottom: '10px',
@@ -439,7 +445,7 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
                     cursor: 'pointer'
                   }}
                 >
-                  Cancel request
+                  {isBorrower ? (ln.status === 'FUNDED' ? 'Cancel before signing' : 'Cancel request') : 'Withdraw before signing'}
                 </button>
               )}
 

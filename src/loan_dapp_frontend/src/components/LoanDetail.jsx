@@ -160,6 +160,20 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
       setToast({ type: 'error', message: friendlyError(err) });
     }
   };
+  // Lender: declare a past-due loan defaulted, or take the collateral (7+ days past due).
+  // Both return a plain Bool from the canister.
+  const runDefaultAction = async (call, successMessage) => {
+    setConfirmModal(null);
+    try {
+      const ok = await call();
+      if (!ok) throw new Error('The canister refused this. The loan may not be past due yet.');
+      setToast({ type: 'success', message: successMessage });
+      await load(true);
+      if (onAction) onAction();
+    } catch (err) {
+      setToast({ type: 'error', message: friendlyError(err) });
+    }
+  };
   // Handle loading and error states
   if (loading) {
     return (
@@ -292,6 +306,12 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
   const isLender = currentUser === (lender ? lender.toString() : '');
   const isBorrower = currentUser === (borrower ? borrower.toString() : '');
   const canSign = (isLender || isBorrower) && !currentUserSigned && loan.status === 'FUNDED';
+  // Past-due handling (lender only). dueDate is a Candid optional: [] or [timestamp].
+  const dueNs = loan.dueDate && loan.dueDate.length > 0 ? BigInt(loan.dueDate[0]) : null;
+  const nowNs = BigInt(Date.now()) * 1_000_000n;
+  const isPastDue = dueNs !== null && nowNs > dueNs && ['ACTIVE', 'INCOMPLETE'].includes(loan.status);
+  const canClaimCollateral = isPastDue && nowNs - dueNs >= 604_800_000_000_000n; // 7 days
+  const hasLockedCollateral = loan.collateralType !== 'NONE';
 
   const formatCurrency = (amountInPesos) => {
     const amount = Number(amountInPesos);
@@ -694,7 +714,7 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
 
         <div style={{ marginTop: 10, marginBottom: 24 }}>
           {/* Lender Signing */}
-          {isLender && !lenderSigned && (
+          {canSign && isLender && (
             <button
               onClick={handleSignClick}
               style={{
@@ -743,7 +763,7 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
           )}
 
           {/* Borrower Signing */}
-          {isBorrower && !borrowerSigned && !isLoanCompleted && (
+          {canSign && isBorrower && (
             <button
               onClick={handleSignClick}
               style={{
@@ -929,6 +949,46 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
           />
         )}
 
+        {isLender && isPastDue && (
+          <div style={{
+            padding: 20,
+            marginTop: 24,
+            borderRadius: 12,
+            border: '2px solid #f87171',
+            background: 'rgba(248, 113, 113, 0.08)'
+          }}>
+            <h4 style={{ margin: '0 0 8px 0', color: '#f87171' }}>⏰ This loan is past its due date</h4>
+            <p style={{ color: '#cbd5e0', fontSize: '0.9rem', lineHeight: 1.5, margin: '0 0 14px 0' }}>
+              The borrower can still repay. If you decide it will not be repaid, you can mark it as defaulted, which lowers their
+              credit score and blocks them from borrowing again.
+              {hasLockedCollateral && (canClaimCollateral
+                ? ' Marking it defaulted also hands you the recorded collateral.'
+                : ' The recorded collateral can be claimed 7 days after the due date.')}
+            </p>
+            <button
+              onClick={() => setConfirmModal({
+                message: 'Mark this loan as defaulted? This cannot be undone.',
+                onConfirm: () => runDefaultAction(
+                  () => (canClaimCollateral && hasLockedCollateral
+                    ? getActor().liquidateCollateral(BigInt(loanId))
+                    : getActor().markLoanAsDefault(BigInt(loanId))),
+                  'Loan marked as defaulted.'
+                ),
+              })}
+              style={{
+                padding: '12px 24px',
+                borderRadius: 8,
+                border: '2px solid #f87171',
+                background: 'rgba(248, 113, 113, 0.15)',
+                color: '#f87171',
+                fontWeight: 700,
+                cursor: 'pointer'
+              }}
+            >
+              {canClaimCollateral && hasLockedCollateral ? 'Mark as defaulted and claim collateral' : 'Mark as defaulted'}
+            </button>
+          </div>
+        )}
         {/* Lender Review UI - only show pending logs for review */}
         {isLender && (
           <div style={{

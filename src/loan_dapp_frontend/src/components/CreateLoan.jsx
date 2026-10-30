@@ -246,6 +246,9 @@ export default function CreateLoan({ onCreated }) {
       setCurrentStep("lender");
       setStatus("");
 
+      // The new request counts against the borrowing limit, so refresh it
+      actor.getMyLoanLimit().then(setLimit).catch(() => {});
+
       onCreated && onCreated();
 
     } catch (err) {

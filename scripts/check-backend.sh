@@ -2,9 +2,10 @@
 # Type-check the Motoko backend with the compiler of the active dfx version.
 # Needs no running replica. Run from anywhere:  bash scripts/check-backend.sh
 #
-# The backend targets the Motoko shipped with dfx 0.20.x (moc 0.11). Newer
-# compilers (moc 0.14+, dfx 0.26+) require `persistent actor` / `transient`
-# declarations, so check with the dfx version this project is built with.
+# The backend targets the Motoko shipped with dfx 0.20.x (moc 0.11). It was
+# observed NOT to compile on dfx 0.29.2 (moc 0.16), which asks for `persistent
+# actor` / `transient` declarations; the exact version where that starts was not
+# checked. Check with the dfx version this project is built with.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

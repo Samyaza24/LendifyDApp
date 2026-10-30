@@ -42,7 +42,7 @@ scripts/
 
 | Role | Who | Can |
 |---|---|---|
-| **Owner** | Whoever installed the canister | Verify or un-verify users (Admin tab), run the overdue sweep, transfer ownership |
+| **Owner** | The dfx identity that installed the canister, until it calls `transferOwnership` | Verify or un-verify users (Admin tab), run the overdue sweep, transfer ownership |
 | **Borrower** | Any signed-in user | Request a loan from one lender, cancel it while pending, sign, log repayments |
 | **Lender** | The principal a request is addressed to | Accept (fund) or decline a request, sign, confirm / reject / dispute repayments, mark a past-due loan as defaulted |
 
@@ -76,8 +76,8 @@ PENDING --lender funds--> FUNDED --both sign--> ACTIVE --fully repaid--> COMPLET
 ## Prerequisites
 
 - [DFX SDK](https://internetcomputer.org/docs/current/developer-docs/setup/install) **0.20.x** (Windows: install it in
-  WSL, e.g. Ubuntu). Newer dfx versions ship a Motoko compiler that requires `persistent actor` / `transient`
-  declarations; this code targets moc 0.11.
+  WSL, e.g. Ubuntu). This code targets moc 0.11 and was seen to fail on dfx 0.29.2 (moc 0.16), which asks for
+  `persistent actor` / `transient` declarations. Other versions were not tried.
 - Node.js >= 16, npm >= 7
 
 ## Running locally
@@ -96,8 +96,18 @@ npm start
 ```
 
 The app is at `http://localhost:3000`. Log in with the local Internet Identity (create a few identities to play the
-owner, a borrower and a lender). **The identity that ran `dfx deploy` is the owner** and sees the Admin tab. Use
-`dfx identity get-principal` to see it, and copy a lender's principal from the header of their session.
+owner, a borrower and a lender). Your principal is shown in the header (the copy button next to it).
+
+### Becoming the admin
+The canister's owner is the **dfx identity that ran `dfx deploy`**, which is a different principal from the Internet
+Identity you log in with in the browser, so the Admin tab is hidden at first. Hand ownership to your browser identity
+once (copy your principal from the app header):
+
+```bash
+dfx canister call loan_dapp_backend transferOwnership '(principal "<your-browser-principal>")'
+```
+
+Reload the app and the **Admin** tab appears. To give it back, call `transferOwnership` again as the new owner.
 
 ## Testing
 
@@ -113,8 +123,13 @@ past-due loan, which the replica cannot fast-forward to, so those paths are only
 
 ## Security notes
 
-- Every method authorizes on the caller's principal; the UI is only a convenience. Free-text inputs and per-loan /
-  per-user record counts are bounded, and state-changing calls are rate limited per principal.
+- Every method that reads or changes a loan checks the caller's principal; the UI is only a convenience. Free-text
+  inputs and per-loan / per-user record counts are bounded. Loan, repayment, signing and funding calls are rate limited
+  per principal; notification, admin and owner-only calls are not (they only affect the caller's own data or require
+  the owner).
+- The local Internet Identity canister id defaults to the one `dfx deploy` assigns when Internet Identity is created
+  first (`bkyz2-fmaaa-aaaaa-qaaaq-cai`). If login opens a blank page, set `CANISTER_ID_INTERNET_IDENTITY` to the id
+  `dfx canister id internet_identity` prints.
 - Event and repayment hashes are supplied by the client and stored as given. They help detect later tampering with a
   record; they are not proof of who produced the original.
 - Evidence links are shown only if they are plain `https:` URLs, and the evidence image is loaded only on click.

@@ -24,7 +24,9 @@ let sessionIdentity = null;
 
 function isLocalEnv() {
   const network = (import.meta?.env?.DFX_NETWORK || "local").toLowerCase();
-  const isLocalHost = typeof window !== "undefined" && ["localhost", "127.0.0.1"].includes(window.location.hostname);
+  // The dev server is localhost:3000; a canister served by the local replica is <id>.localhost:4943
+  const host = typeof window !== "undefined" ? window.location.hostname : "";
+  const isLocalHost = host === "localhost" || host === "127.0.0.1" || host.endsWith(".localhost");
   return network !== "ic" && isLocalHost;
 }
 

@@ -61,7 +61,7 @@ expect "contract id resolves for the borrower" "PENDING" "$(call borrower getCon
 echo "== funding rules =="
 expect "borrower cannot fund own loan" "own loan" "$(call borrower fundLoan '(0 : nat)')"
 expect "other lenders cannot fund" "another lender" "$(call stranger fundLoan '(0 : nat)')"
-expect "target lender funds" "ok" "$(call lender fundLoan '(0 : nat)')"
+expect "target lender funds" "variant \{ ok" "$(call lender fundLoan '(0 : nat)')"
 expect "cannot fund twice" "no longer available" "$(call lender fundLoan '(0 : nat)')"
 expect "loan is FUNDED, not yet ACTIVE" "FUNDED" "$(call lender getLoan '(0 : nat)')"
 
@@ -108,20 +108,41 @@ call borrower createLoanRequest "(1000 : nat, 1000 : nat, 10 : nat, \"c\", \"VEH
 call lender fundLoan '(3 : nat)' >/dev/null
 call lender signLoan '(3 : nat, "a", "h")' >/dev/null
 call borrower signLoan '(3 : nat, "a", "h")' >/dev/null
-expect "cannot default a loan that is not due" "false" "$(call lender markLoanAsDefault '(3 : nat)')"
-expect "cannot liquidate before the grace period" "false" "$(call lender liquidateCollateral '(3 : nat)')"
+expect "cannot default a loan that is not due" "^\(false\)" "$(call lender markLoanAsDefault '(3 : nat)')"
+expect "cannot liquidate before the grace period" "^\(false\)" "$(call lender liquidateCollateral '(3 : nat)')"
 expect "overdue sweep is owner-only" "vec \{\}" "$(call stranger checkOverduePayments)"
 expect "sweep finds nothing yet" "vec \{\}" "$(call owner checkOverduePayments)"
 
-echo "== admin =="
-expect "non-owner gets no user list" "vec \{\}" "$(call stranger listUsersForAdmin)"
+echo "== backing out of a funded but unsigned loan =="
+call borrower createLoanRequest "(500 : nat, 1000 : nat, 10 : nat, \"d\", \"VEHICLE\", 1000 : nat, principal \"$LENDER\")" >/dev/null   # loan 4
+call lender fundLoan '(4 : nat)' >/dev/null
+expect "collateral is locked once funded" "isLocked = true" "$(call borrower getCollateralStatus '(4 : nat)')"
+expect "borrower can cancel before the agreement is signed" "variant \{ ok" "$(call borrower cancelLoanRequest '(4 : nat)')"
+expect "loan 4 is CANCELLED" 'status = "CANCELLED"' "$(call borrower getLoan '(4 : nat)')"
+expect "its collateral is released" "isLocked = false" "$(call borrower getCollateralStatus '(4 : nat)')"
+call borrower createLoanRequest "(500 : nat, 1000 : nat, 10 : nat, \"e\", \"VEHICLE\", 1000 : nat, principal \"$LENDER\")" >/dev/null   # loan 5
+call lender fundLoan '(5 : nat)' >/dev/null
+expect "stranger cannot withdraw it" "Only the addressed lender" "$(call stranger rejectLoanRequest '(5 : nat, "x")')"
+expect "lender can withdraw before signing" "variant \{ ok" "$(call lender rejectLoanRequest '(5 : nat, "changed my mind")')"
+expect "loan 5 is REJECTED" 'status = "REJECTED"' "$(call borrower getLoan '(5 : nat)')"
+expect "an active loan cannot be cancelled" "not yet active" "$(call borrower cancelLoanRequest '(3 : nat)')"
+expect "an active loan cannot be withdrawn by the lender" "not yet active" "$(call lender rejectLoanRequest '(3 : nat, "x")')"
+
+echo "== admin =="expect "non-owner gets no user list" "vec \{\}" "$(call stranger listUsersForAdmin)"
 expect "owner sees users" "identityVerified" "$(call owner listUsersForAdmin)"
-expect "non-owner cannot verify" "false" "$(call stranger setIdentityVerified "(principal \"$BORROWER\", true)")"
-expect "owner verifies the borrower" "true" "$(call owner setIdentityVerified "(principal \"$BORROWER\", true)")"
+expect "non-owner cannot verify" "^\(false\)" "$(call stranger setIdentityVerified "(principal \"$BORROWER\", true)")"
+expect "owner verifies the borrower" "^\(true\)" "$(call owner setIdentityVerified "(principal \"$BORROWER\", true)")"
 expect "limit reflects verification" "isVerified = true" "$(call borrower getMyLoanLimit)"
 expect "counterparty can see the verification" "identityVerified = true" "$(call lender getAccount "(principal \"$BORROWER\")")"
 expect "counterparty cannot see the email" 'email = ""' "$(call lender getAccount "(principal \"$BORROWER\")")"
-expect "non-owner cannot transfer ownership" "false" "$(call stranger transferOwnership "(principal \"$STRANGER\")")"
+expect "non-owner cannot transfer ownership" "^\(false\)" "$(call stranger transferOwnership "(principal \"$STRANGER\")")"
+
+echo "== ownership handover (how a browser/Internet Identity user becomes the admin) =="
+expect "owner transfers ownership to another principal" "^\(true\)" "$(call owner transferOwnership "(principal \"$BORROWER\")")"
+expect "new owner is reported" "$BORROWER" "$(call stranger getOwner)"
+expect "new owner can list users" "identityVerified" "$(call borrower listUsersForAdmin)"
+expect "old owner lost admin rights" "^\(vec \{\}\)" "$(call owner listUsersForAdmin)"
+expect "old owner can no longer verify" "^\(false\)" "$(call owner setIdentityVerified "(principal \"$LENDER\", true)")"
 
 echo
 echo "passed: $PASS  failed: $FAIL"

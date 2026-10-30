@@ -554,11 +554,31 @@ shared ({ caller = installer }) actor class LoanApp() {
       case null { return #err("Loan not found") };
     };
     if (not Principal.equal(msg.caller, loan.borrower)) { return #err("Only the borrower can cancel a request") };
-    if (loan.status != Types.STATUS_PENDING) { return #err("Only pending requests can be cancelled") };
+    if (loan.status != Types.STATUS_PENDING and loan.status != Types.STATUS_FUNDED) {
+      return #err("Only requests that are not yet active can be cancelled");
+    };
 
+    let wasFunded = loan.status == Types.STATUS_FUNDED;
     ignore loanManager.updateLoanStatus(loanId, Types.STATUS_CANCELLED);
     ignore loanManager.addEvent(loanId, msg.caller, Types.EVENT_CANCELLED, "cancelled by borrower", "cancel-" # Nat.toText(loanId), now());
+    if (wasFunded) {
+      withdrawFunded(loan, "The borrower withdrew from the agreement before it was fully signed.");
+    };
     #ok("Request cancelled")
+  };
+
+  // A funded loan that never gets both signatures must not lock the borrower's limit and
+  // collateral forever: either party can back out until the agreement is fully signed.
+  private func withdrawFunded(loan : Loan, noticeToLender : Text) {
+    ignore smartContractManager.releaseCollateral(loan.id, now());
+    syncUser(loan.borrower);
+    switch (loan.lender) {
+      case (?lnr) {
+        syncUser(lnr);
+        notify(lnr, Types.NOTIF_CATEGORY_LENDER, Types.NOTIF_LOAN_REJECTED, "Agreement Withdrawn", noticeToLender, loan.id, null);
+      };
+      case null {};
+    };
   };
 
   // The addressed lender declines a request
@@ -576,11 +596,20 @@ shared ({ caller = installer }) actor class LoanApp() {
       case null { return #err("Loan not found") };
     };
     if (not Principal.equal(msg.caller, loan.targetLender)) { return #err("Only the addressed lender can decline this request") };
-    if (loan.status != Types.STATUS_PENDING) { return #err("Only pending requests can be declined") };
+    if (loan.status != Types.STATUS_PENDING and loan.status != Types.STATUS_FUNDED) {
+      return #err("Only requests that are not yet active can be declined");
+    };
 
+    let wasFunded = loan.status == Types.STATUS_FUNDED;
     ignore loanManager.updateLoanStatus(loanId, Types.STATUS_REJECTED);
     ignore loanManager.addEvent(loanId, msg.caller, Types.EVENT_REJECTED, "declined by lender", "reject-" # Nat.toText(loanId), now());
     ignore notificationController.notifyLoanRejected(loan.borrower, loanId, reason, now());
+    if (wasFunded) {
+      // Collateral and both users' records go back to normal (the borrower is told above)
+      ignore smartContractManager.releaseCollateral(loanId, now());
+      syncUser(loan.borrower);
+      syncUser(msg.caller);
+    };
     #ok("Request declined")
   };
 
