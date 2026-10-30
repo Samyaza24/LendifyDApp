@@ -2,6 +2,8 @@
 import React, { useEffect, useState } from "react";
 import { getActor, getPrincipal } from "../services/actor";
 import Toast from "./Toast";
+import PromptModal from "./PromptModal";
+import { friendlyError, unwrapResult } from "../utils/errors";
 
 export default function LoanRequests({ onLoanFunded }) {
   const [pendingLoans, setPendingLoans] = useState([]);
@@ -13,6 +15,7 @@ export default function LoanRequests({ onLoanFunded }) {
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [selectedLoan, setSelectedLoan] = useState(null);
   const [showCreditInfoModal, setShowCreditInfoModal] = useState(false);
+  const [declineLoan, setDeclineLoan] = useState(null);
 
   useEffect(() => {
     loadPendingLoans();
@@ -21,17 +24,10 @@ export default function LoanRequests({ onLoanFunded }) {
   const loadPendingLoans = async () => {
     try {
       const actor = getActor();
-      if (!actor) {
-        console.log('❌ LoanRequests: No actor available');
-        return;
-      }
-
       const myPrincipal = getPrincipal();
-      console.log('🔍 LoanRequests: Loading loans for lender:', myPrincipal);
 
-      // Get all loans and filter for PENDING status targeted at ME
+      // The canister returns only loans I am party to; keep PENDING ones addressed to ME
       const allLoans = await actor.listAllLoans();
-      console.log('📋 LoanRequests: Received all loans:', allLoans.length);
       const pending = allLoans.filter(loan => {
         if (loan.status !== "PENDING") return false;
         // Only show loans where I'm the targeted lender (not the borrower)
@@ -42,7 +38,6 @@ export default function LoanRequests({ onLoanFunded }) {
         if (loan.borrower && typeof loan.borrower.toString === 'function' && loan.borrower.toString() === myPrincipal) return false;
         return target === myPrincipal;
       });
-      console.log('✅ LoanRequests: Filtered to', pending.length, 'pending loans for me');
       setPendingLoans(pending);
 
       // OPTIMIZED: Load borrower profiles in parallel (batch load)
@@ -72,10 +67,22 @@ export default function LoanRequests({ onLoanFunded }) {
 
       setBorrowerProfiles(profiles);
     } catch (err) {
-      console.error("Error loading pending loans:", err);
-      setStatus("Error loading loans: " + String(err));
+      setStatus("Error loading loans: " + friendlyError(err));
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleDecline = async (reason) => {
+    const loan = declineLoan;
+    setDeclineLoan(null);
+    try {
+      unwrapResult(await getActor().rejectLoanRequest(loan.id, reason));
+      setToast({ message: "Request declined. The borrower has been notified.", type: "success" });
+      await loadPendingLoans();
+      onLoanFunded && onLoanFunded();
+    } catch (err) {
+      setToast({ message: friendlyError(err, "Could not decline the request."), type: "error" });
     }
   };
 
@@ -95,40 +102,21 @@ export default function LoanRequests({ onLoanFunded }) {
 
     try {
       const actor = getActor();
-      if (!actor) throw new Error("Actor not ready");
 
-      const success = await actor.fundLoan(loanId);
-      if (success) {
-        const message = `SUCCESS! Loan funded! Both parties must now sign the agreement.`;
-        setStatus(message);
-        setToast({
-          message: message,
-          type: "success"
-        });
-
-        // Keep toast visible for 8 seconds
-        setTimeout(() => setToast(null), 8000);
-
-        await loadPendingLoans(); // Refresh the list
-        onLoanFunded && onLoanFunded();
-        // Clear status after 8 seconds
-        setTimeout(() => setStatus(""), 8000);
-      } else {
-        const message = "Failed to fund loan. It may have been funded by another lender.";
-        setStatus(message);
-        setToast({
-          message: message,
-          type: "error"
-        });
-      }
-    } catch (err) {
-      const message = "Error funding loan: " + String(err);
+      unwrapResult(await actor.fundLoan(loanId));
+      const message = "Loan accepted! Both you and the borrower must now sign the agreement.";
       setStatus(message);
-      setToast({
-        message: message,
-        type: "error"
-      });
-      console.error(err);
+      setToast({ message, type: "success" });
+
+      await loadPendingLoans(); // Refresh the list
+      onLoanFunded && onLoanFunded();
+      // Clear status after 8 seconds
+      setTimeout(() => setStatus(""), 8000);
+    } catch (err) {
+      // The canister explains why (not addressed to you, expired, already handled, rate limit...)
+      const message = friendlyError(err, "Could not fund the loan.");
+      setStatus(message);
+      setToast({ message, type: "error" });
     } finally {
       setFundingLoan(null);
       setSelectedLoan(null);
@@ -1032,6 +1020,9 @@ export default function LoanRequests({ onLoanFunded }) {
                       {borrowerProfiles[loan.borrower.toString()].identityVerified && (
                         <span style={{ marginLeft: "8px", color: "#6ee7b7" }}>✓ Verified</span>
                       )}
+                      {borrowerProfiles[loan.borrower.toString()].hasDefaulted && (
+                        <span style={{ marginLeft: "8px", color: "#f87171" }}>⚠ Previously defaulted</span>
+                      )}
                     </h4>
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 12, fontSize: "0.9rem" }}>
@@ -1083,6 +1074,22 @@ export default function LoanRequests({ onLoanFunded }) {
 
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "12px", alignItems: "center" }}>
                 <button
+                  onClick={() => setDeclineLoan(loan)}
+                  disabled={fundingLoan === loan.id}
+                  style={{
+                    background: "transparent",
+                    border: "2px solid #f87171",
+                    color: "#f87171",
+                    padding: "12px 24px",
+                    borderRadius: "10px",
+                    fontSize: "1rem",
+                    fontWeight: "600",
+                    cursor: fundingLoan === loan.id ? "not-allowed" : "pointer"
+                  }}
+                >
+                  Decline
+                </button>
+                <button
                   onClick={() => handleOpenConfirmModal(loan)}
                   disabled={fundingLoan === loan.id}
                   style={{
@@ -1117,6 +1124,17 @@ export default function LoanRequests({ onLoanFunded }) {
             </div>
           ))}
         </div>
+
+        {declineLoan && (
+          <PromptModal
+            title="Decline this loan request?"
+            label="Reason (optional, shown to the borrower)"
+            confirmLabel="Decline request"
+            maxLength={500}
+            onSubmit={handleDecline}
+            onCancel={() => setDeclineLoan(null)}
+          />
+        )}
 
         {/* Confirmation Modal */}
         {showConfirmModal && selectedLoan && (

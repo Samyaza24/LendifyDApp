@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { friendlyError } from '../utils/errors';
 import { getActor } from '../services/actor';
 import { formatNumberWithCommas, removeCommas } from '../utils/formatters';
 
@@ -87,7 +88,6 @@ const RepaymentLogger = ({ loanId, onRepaymentLogged, setToast }) => {
           const hashHex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
           evidenceHashOpt = [hashHex];
         } catch (hashErr) {
-          console.error('Failed computing file hash:', hashErr);
           if (setToast) {
             setToast({ type: 'error', message: 'Failed to process attachment. Please try another file or use a link.' });
           }
@@ -125,9 +125,8 @@ const RepaymentLogger = ({ loanId, onRepaymentLogged, setToast }) => {
         }
       }
     } catch (error) {
-      console.error('Error logging repayment:', error);
       if (setToast) {
-        setToast({ type: 'error', message: 'Failed to log repayment. Please try again.' });
+        setToast({ type: 'error', message: friendlyError(error, 'Failed to log repayment. Please try again.') });
       }
     } finally {
       setLoading(false);
@@ -296,7 +295,7 @@ const RepaymentLogger = ({ loanId, onRepaymentLogged, setToast }) => {
                     cursor: loading ? 'not-allowed' : 'pointer'
                   }}
                 >
-                  📎 Attach File
+                  📎 Attach file fingerprint
                 </button>
                 <div style={{ color: '#a0aec0', fontSize: '0.9rem' }}>
                   {formData.evidenceFile ? formData.evidenceFile.name : 'No file selected'}
@@ -326,7 +325,7 @@ const RepaymentLogger = ({ loanId, onRepaymentLogged, setToast }) => {
               />
             </div>
             <small style={{ display: 'block', marginTop: 8, color: '#a0aec0', fontSize: '0.85rem', lineHeight: '1.4' }}>
-              Attach a file (PNG, JPG, SVG, PDF) up to 10MB or provide a link (must start with http/https). Pasting images is not supported.
+              Provide a link to your receipt (must start with http/https), or attach the receipt file. An attached file is not uploaded: only its SHA-256 fingerprint is recorded, so share the file with your lender yourself and they can check it matches.
             </small>
             {formData.evidenceFile && (
               <small style={{ display: 'block', marginTop: 4, color: '#6ee7b7' }}>

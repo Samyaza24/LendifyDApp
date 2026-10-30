@@ -19,7 +19,6 @@ function AuthScreen({ onLogin }) {
         setLoading(false);
       }
     } catch (err) {
-      console.error("Login error:", err);
       setError("Failed to authenticate. Please try again.");
       setLoading(false);
     }

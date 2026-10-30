@@ -1,17 +1,20 @@
 // App.jsx
 import React, { useEffect, useState } from "react";
-import { initActor, login, logout, getPrincipal, getActor } from "./services/actor";
+import { initActor, logout, getPrincipal, getActor, isSessionValid, SESSION_EXPIRED_EVENT } from "./services/actor";
 import AuthScreen from "./components/AuthScreen";
 import CreateLoan from "./components/CreateLoan";
 import LoanList from "./components/LoanList";
 import LoanDetail from "./components/LoanDetail";
 import LoanRequests from "./components/LoanRequests";
 import Profile from "./components/Profile";
+import Admin from "./components/Admin";
+import NotificationBell from "./components/NotificationBell";
 import Toast from "./components/Toast";
 
 function App() {
   const [authReady, setAuthReady] = useState(false);
   const [principal, setPrincipal] = useState(null);
+  const [isOwner, setIsOwner] = useState(false);
   const [refreshFlag, setRefreshFlag] = useState(0);
   const [routeLoanId, setRouteLoanId] = useState(null);
   const [currentTab, setCurrentTab] = useState("borrow"); // "borrow", "lend", "myloans", "profile"
@@ -19,12 +22,20 @@ function App() {
   const [needsSignatureCount, setNeedsSignatureCount] = useState(0);
   const [toast, setToast] = useState(null);
 
-  // Load notification counts
-  const loadNotificationCounts = async () => {
-    const actor = getActor();
-    if (!actor) return;
+  // Back to the login screen (idle timeout, expired delegation, or logout)
+  const endSession = (message) => {
+    setAuthReady(false);
+    setPrincipal(null);
+    setIsOwner(false);
+    setCurrentTab("borrow");
+    setRouteLoanId(null);
+    if (message) setToast({ type: 'info', message });
+  };
 
+  // Load notification counts. The canister only returns loans the caller is party to.
+  const loadNotificationCounts = async () => {
     try {
+      const actor = getActor();
       const loans = await actor.listAllLoans();
       const myPrincipal = getPrincipal();
 
@@ -66,14 +77,28 @@ function App() {
       setNewRequestsCount(newRequests);
       setNeedsSignatureCount(needsSignature);
     } catch (error) {
-      console.error('Error loading notification counts:', error);
+      // Counts are a convenience; keep the last values on a failed refresh
+    }
+  };
+
+  // The owner (whoever installed the canister) gets the Admin tab
+  const checkOwner = async () => {
+    try {
+      const owner = await getActor().getOwner();
+      setIsOwner(owner.toString() === getPrincipal());
+    } catch {
+      setIsOwner(false);
     }
   };
 
   useEffect(() => {
     (async () => {
-      // Try to init actor based on environment
-      const res = await initActor();
+      let res;
+      try {
+        res = await initActor();
+      } catch (err) {
+        res = { authenticated: false };
+      }
       if (res.authenticated) {
         setAuthReady(true);
         setPrincipal(res.principal || getPrincipal());
@@ -108,7 +133,24 @@ function App() {
     })();
   }, []);
 
-  // Poll for notification counts every 30 seconds (optimized from 10s)
+  // Sign out on idle timeout and when the login delegation runs out
+  useEffect(() => {
+    if (!authReady) return;
+    const onExpired = () => endSession('You were signed out after a period of inactivity.');
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    const timer = setInterval(() => {
+      if (!isSessionValid()) {
+        logout().finally(() => endSession('Your session expired. Please sign in again.'));
+      }
+    }, 60000);
+    checkOwner();
+    return () => {
+      window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+      clearInterval(timer);
+    };
+  }, [authReady]);
+
+  // Poll for notification counts every 30 seconds
   useEffect(() => {
     let isMounted = true;
 
@@ -137,10 +179,15 @@ function App() {
 
   // Show auth screen when not authenticated
   if (!authReady) {
-    return <AuthScreen onLogin={(res) => {
-      setAuthReady(true);
-      setPrincipal(res?.principal || getPrincipal());
-    }} />;
+    return (
+      <>
+        {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
+        <AuthScreen onLogin={(res) => {
+          setAuthReady(true);
+          setPrincipal(res?.principal || getPrincipal());
+        }} />
+      </>
+    );
   }
 
   // Main app when authenticated
@@ -193,10 +240,10 @@ function App() {
               📋
             </button>
           </div>
+          <NotificationBell refreshFlag={refreshFlag} />
           <button className="button secondary" onClick={async () => {
             await logout();
-            setAuthReady(false);
-            setPrincipal(null);
+            endSession();
           }}>Logout</button>
         </div>
       </div>
@@ -245,6 +292,14 @@ function App() {
         >
           👤 Profile
         </button>
+        {isOwner && (
+          <button
+            className={`tab-button ${currentTab === "admin" ? "active" : ""}`}
+            onClick={() => setCurrentTab("admin")}
+          >
+            🛡️ Admin
+          </button>
+        )}
       </div>
 
       {/* Tab Content */}
@@ -282,8 +337,10 @@ function App() {
         <Profile refreshFlag={refreshFlag} />
       )}
 
+      {currentTab === "admin" && isOwner && <Admin />}
+
       <div className="footer small">
-        <span>© 2025 All Rights Reserved.</span>
+        <span>© 2025 All Rights Reserved. Lendify keeps the record of your loan agreements; payments happen outside the app.</span>
       </div>
     </div>
   );

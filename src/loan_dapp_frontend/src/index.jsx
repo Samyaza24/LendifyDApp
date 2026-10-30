@@ -22,3 +22,10 @@ root.render(
     </ErrorBoundary>
 );
 
+// Static-file caching only works (and only matters) on the deployed https site
+if ('serviceWorker' in navigator && window.location.protocol === 'https:') {
+    window.addEventListener('load', () => {
+        navigator.serviceWorker.register('/sw.js').catch(() => {});
+    });
+}
+

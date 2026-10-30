@@ -6,11 +6,12 @@
 // Loan statuses
 export const LOAN_STATUS = {
   PENDING: 'PENDING',
-  UNDER_REVIEW: 'UNDER_REVIEW',
-  APPROVED: 'APPROVED',
-  FUNDED: 'FUNDED',
+  CANCELLED: 'CANCELLED', // withdrawn by the borrower
+  REJECTED: 'REJECTED', // declined by the lender
+  FUNDED: 'FUNDED', // accepted, waiting for both signatures
   ACTIVE: 'ACTIVE',
-  OVERDUE: 'OVERDUE',
+  INCOMPLETE: 'INCOMPLETE', // past due, still accepting payments
+  OVERDUE: 'OVERDUE', // legacy
   COMPLETED: 'COMPLETED',
   DEFAULTED: 'DEFAULTED',
   DISPUTE: 'DISPUTE',
@@ -26,8 +27,13 @@ export const RISK_LEVEL = {
 // Collateral types
 export const COLLATERAL_TYPE = {
   NONE: 'NONE',
+  PROPERTY: 'PROPERTY',
+  VEHICLE: 'VEHICLE',
+  JEWELRY: 'JEWELRY',
+  ELECTRONICS: 'ELECTRONICS',
+  BUSINESS_ASSET: 'BUSINESS_ASSET',
   CRYPTO: 'CRYPTO',
-  ASSET: 'ASSET',
+  OTHER: 'OTHER',
 };
 
 // Event types
@@ -46,8 +52,8 @@ export const UI_CONSTANTS = {
   MAX_CREDIT_SCORE: 1000,
   MIN_CREDIT_SCORE: 0,
   DEFAULT_INTEREST_RATE: 10,
-  MIN_LOAN_AMOUNT: 1000,
-  MAX_LOAN_AMOUNT: 1000000,
+  MIN_LOAN_AMOUNT: 100, // the canister's own bounds; the borrower's personal limit is shown in the form
+  MAX_LOAN_AMOUNT: 10000000,
   DEFAULT_LOAN_DURATION_DAYS: 30,
 };
 
@@ -72,25 +78,19 @@ export const VALIDATION = {
   PHONE_LENGTH: 11,
   PHONE_PREFIX: '09',
   MIN_NAME_LENGTH: 3,
-  MIN_LOAN_AMOUNT: 1,
+  MIN_LOAN_AMOUNT: 100,
   MAX_INTEREST_RATE: 100,
   MIN_DURATION_DAYS: 1,
-  MAX_DURATION_DAYS: 365,
+  MAX_DURATION_DAYS: 3650,
   MAX_FILE_SIZE_MB: 10,
 };
 
 // Credit Score Adjustments
 export const CREDIT_ADJUSTMENTS = {
-  INCOMPLETE_PENALTY: -30,
-  OVERDUE_PENALTY: -50,
+  INCOMPLETE_PENALTY: -30, // when an active loan passes its due date
   DEFAULT_PENALTY: -100,
-  LATE_PAYMENT_PENALTY: -20,
-  REJECTION_PENALTY: -10,
-  ON_TIME_BONUS: 5,
+  ON_TIME_BONUS: 10, // per payment submitted before the due date
   COMPLETION_BONUS: 50,
-  IDENTITY_VERIFIED_BONUS: 100,
-  EMPLOYMENT_VERIFIED_BONUS: 100,
-  INCOME_VERIFIED_BONUS: 100,
 };
 
 // Route paths
@@ -102,13 +102,6 @@ export const ROUTES = {
   LOAN_DETAIL: '/loan',
 };
 
-// Authentication configuration
-export const AUTH = {
-  // When true, require Internet Identity even on localhost.
-  // This re-enables the login screen and real auth flows during local testing.
-  FORCE_II_ON_LOCAL: true,
-};
-
 export default {
   LOAN_STATUS,
   RISK_LEVEL,
@@ -117,5 +110,4 @@ export default {
   UI_CONSTANTS,
   API_MESSAGES,
   ROUTES,
-  AUTH,
 };

@@ -5,6 +5,9 @@ import { canonicalizeLoan, sha256Hex } from "../utils/hash";
 import { formatNumberWithCommas, removeCommas } from "../utils/formatters";
 import { VALIDATION } from "../config/constants";
 import Toast from "./Toast";
+import { Principal } from "@dfinity/principal";
+import { friendlyError, unwrapResult } from "../utils/errors";
+import { termInterest } from "../utils/finance";
 
 export default function CreateLoan({ onCreated }) {
   // Loan request state
@@ -23,7 +26,7 @@ export default function CreateLoan({ onCreated }) {
   const [monthlyIncome, setMonthlyIncome] = useState("");
   const [displayMonthlyIncome, setDisplayMonthlyIncome] = useState("");
   const [bankAccount, setBankAccount] = useState("");
-  const [identityVerified, setIdentityVerified] = useState(false);
+  const [infoConfirmed, setInfoConfirmed] = useState(false);
 
   // Lender selection
   const [lenderPrincipal, setLenderPrincipal] = useState("");
@@ -42,17 +45,19 @@ export default function CreateLoan({ onCreated }) {
   // Profile state
   const [profileLoaded, setProfileLoaded] = useState(false);
   const [hasExistingProfile, setHasExistingProfile] = useState(false);
+  const [limit, setLimit] = useState(null); // { maxAmount, availableAmount, isVerified, hasDefaulted }
 
   // Load user profile on mount
   useEffect(() => {
     const loadProfile = async () => {
       try {
         const actor = getActor();
-        if (!actor) return;
 
         const principalStr = getPrincipal();
-        const { Principal } = await import("@dfinity/principal");
         const principalObj = Principal.fromText(principalStr);
+
+        // How much this account may still borrow, as the canister will enforce it
+        actor.getMyLoanLimit().then(setLimit).catch(() => {});
 
         const profileResult = await actor.getAccount(principalObj);
         if (profileResult && profileResult.length > 0) {
@@ -70,7 +75,6 @@ export default function CreateLoan({ onCreated }) {
             setMonthlyIncome(incomeValue);
             setDisplayMonthlyIncome(incomeValue ? formatNumberWithCommas(incomeValue) : "");
             setBankAccount(profile.bankAccount && profile.bankAccount.length > 0 ? profile.bankAccount[0] : "");
-            setIdentityVerified(profile.identityVerified || false);
           }
         }
       } catch (err) {
@@ -84,8 +88,14 @@ export default function CreateLoan({ onCreated }) {
 
   const validateLenderInfo = () => {
     if (!lenderPrincipal.trim()) return "Please enter the lender's Internet Identity Principal";
-    // Basic validation - principals are usually long alphanumeric strings with dashes
-    if (lenderPrincipal.length < 20) return "Invalid principal format - too short";
+    let parsed;
+    try {
+      parsed = Principal.fromText(lenderPrincipal.trim());
+    } catch {
+      return "That is not a valid principal. Copy it exactly from the lender's Lendify header.";
+    }
+    if (parsed.isAnonymous()) return "Choose a real lender, not the anonymous principal";
+    if (parsed.toText() === getPrincipal()) return "You cannot request a loan from yourself";
     return null;
   };
 
@@ -98,6 +108,7 @@ export default function CreateLoan({ onCreated }) {
     if (!employmentStatus.trim()) return "Please provide your employment status";
     if (!monthlyIncome || parseFloat(monthlyIncome) <= 0) return "Please provide your monthly income";
     // Bank account is now optional
+    if (!infoConfirmed) return "Please confirm that your information is accurate";
     return null;
   };
 
@@ -108,6 +119,10 @@ export default function CreateLoan({ onCreated }) {
     const collateralNum = collateralType !== "NONE" ? parseFloat(collateralAmount) : 0;
 
     if (!amount || amountNum <= 0) return "Please enter a valid loan amount";
+    if (limit && amountNum > Number(limit.availableAmount)) {
+      return `You can borrow up to ₱${Number(limit.availableAmount).toLocaleString('en-PH')} right now.`;
+    }
+    if (limit && !limit.isVerified && collateralType === "NONE") return "Unverified accounts must pledge collateral. Ask the administrator to verify your identity for unsecured loans.";
     if (!interestRate || rateNum < 0 || rateNum > VALIDATION.MAX_INTEREST_RATE) return `Please enter a valid interest rate (0-${VALIDATION.MAX_INTEREST_RATE}%)`;
     if (!duration || durationNum < VALIDATION.MIN_DURATION_DAYS || durationNum > VALIDATION.MAX_DURATION_DAYS) return `Please enter a valid duration (${VALIDATION.MIN_DURATION_DAYS}-${VALIDATION.MAX_DURATION_DAYS} days)`;
     if (collateralType !== "NONE" && (!collateralAmount || collateralNum <= 0)) {
@@ -164,9 +179,6 @@ export default function CreateLoan({ onCreated }) {
     setIsLoading(true);
     try {
       const actor = getActor();
-      if (!actor) throw new Error("Actor not ready");
-
-      const currentPrincipal = getPrincipal();
 
       // First, save/update user profile
       const monthlyIncomeInPesos = Math.round(parseFloat(monthlyIncome));
@@ -174,13 +186,13 @@ export default function CreateLoan({ onCreated }) {
         ? `****${bankAccount.trim().slice(-4)}`
         : "";
 
-      await actor.updateBorrowerProfile(
+      unwrapResult(await actor.updateBorrowerProfile(
         fullName,
         phoneNumber,
         employmentStatus,
         BigInt(monthlyIncomeInPesos),
         maskedBank
-      );
+      ));
 
       // Update the hasExistingProfile flag so it skips this step next time
       setHasExistingProfile(true);
@@ -190,12 +202,7 @@ export default function CreateLoan({ onCreated }) {
       const durationInDays = parseInt(duration);
       const collateralInPesos = collateralType !== "NONE" ? Math.round(parseFloat(collateralAmount)) : 0;
 
-      // Import Principal from @dfinity/principal
-      const { Principal } = await import('@dfinity/principal');
-      const lenderPrincipalId = Principal.fromText(lenderPrincipal);
-
-      console.log('📤 CreateLoan: Sending loan request to lender:', lenderPrincipal);
-      console.log('📤 CreateLoan: Amount:', amountInPesos, 'Rate:', rateInBasisPoints, 'Duration:', durationInDays);
+      const lenderPrincipalId = Principal.fromText(lenderPrincipal.trim());
 
       const contractId = await actor.createLoanRequest(
         amountInPesos,
@@ -207,17 +214,14 @@ export default function CreateLoan({ onCreated }) {
         lenderPrincipalId  // Send directly to specified lender
       );
 
-      console.log('✅ CreateLoan: Loan created with contractId:', contractId);
-      console.log('👤 CreateLoan: My principal (borrower):', currentPrincipal);
-
       // Check if backend returned an error
       if (contractId.startsWith("ERROR:")) {
         const errorMsg = contractId.substring(6); // Remove "ERROR:" prefix
         throw new Error(errorMsg);
       }
 
-      // Extract loan ID from contract ID (format: LOAN_{id}_{borrower})
-      setLoanId(contractId);
+      // Contract id format: CONTRACT_{id}_{borrower}; show the number
+      setLoanId(contractId.split('_')[1] ?? contractId);
       setToast({
         message: "Loan created successfully!",
         type: "success"
@@ -237,7 +241,6 @@ export default function CreateLoan({ onCreated }) {
       setMonthlyIncome("");
       setDisplayMonthlyIncome("");
       setBankAccount("");
-      setIdentityVerified(false);
       setAgreementAccepted(false);
       setLenderPrincipal("");
       setCurrentStep("lender");
@@ -246,12 +249,9 @@ export default function CreateLoan({ onCreated }) {
       onCreated && onCreated();
 
     } catch (err) {
-      setStatus("Error creating loan request: " + String(err));
-      setToast({
-        message: "Failed to create loan request: " + String(err),
-        type: "error"
-      });
-      console.error(err);
+      const message = friendlyError(err, "Failed to create the loan request.");
+      setStatus(message);
+      setToast({ message, type: "error" });
     } finally {
       setIsLoading(false);
     }
@@ -271,9 +271,10 @@ export default function CreateLoan({ onCreated }) {
       return { totalInterest: 0, totalPayment: 0, dailyPayment: 0 };
     }
 
-    // Simple interest calculation: Interest = Principal × Rate × Time
-    const totalInterest = principal * (annualRate / 100) * (days / 365);
-    const totalPayment = principal + totalInterest;
+    // Same rule and rounding as the canister: simple interest on the principal,
+    // rounded to the nearest peso, repaid in one payment at the end of the term
+    const totalInterest = termInterest(Math.round(principal), Math.round(annualRate * 100), days);
+    const totalPayment = Math.round(principal) + totalInterest;
     const dailyPayment = totalPayment / days;
 
     return { totalInterest, totalPayment, dailyPayment };
@@ -640,7 +641,7 @@ export default function CreateLoan({ onCreated }) {
                   Your Data Privacy
                 </p>
                 <p style={{ margin: 0, fontSize: '0.95rem', color: '#cbd5e0', lineHeight: '1.6' }}>
-                  This information is encrypted and only shared with the specific lender you selected. It is not stored on a public ledger.
+                  Your contact and income details are stored in the Lendify canister and are not shown to other users. The lender you choose sees your name, credit score and verification status.
                 </p>
               </div>
             </div>
@@ -655,16 +656,16 @@ export default function CreateLoan({ onCreated }) {
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              background: identityVerified ? '#6ee7b7' : 'transparent',
+              background: infoConfirmed ? '#6ee7b7' : 'transparent',
               cursor: 'pointer',
               transition: 'all 0.2s'
             }}>
-              {identityVerified && <span style={{ color: '#04201a', fontSize: '16px', fontWeight: 'bold' }}>✓</span>}
+              {infoConfirmed && <span style={{ color: '#04201a', fontSize: '16px', fontWeight: 'bold' }}>✓</span>}
             </div>
             <input
               type="checkbox"
-              checked={identityVerified}
-              onChange={(e) => setIdentityVerified(e.target.checked)}
+              checked={infoConfirmed}
+              onChange={(e) => setInfoConfirmed(e.target.checked)}
               style={{ display: 'none' }}
             />
             <span style={{ color: 'white', fontSize: '1rem' }}>
@@ -782,9 +783,8 @@ export default function CreateLoan({ onCreated }) {
             </div>
 
             <div style={{ background: "rgba(96, 165, 250, 0.1)", border: "1px solid #60a5fa", borderRadius: "8px", padding: "12px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span style={{ fontSize: "0.9rem", color: "#a0aec0" }}>Daily Payment Required</span>
-                <span style={{ fontSize: "1.1rem", fontWeight: "600", color: "#60a5fa" }}>{formatCurrency(loanDetails.dailyPayment)}</span>
+              <div style={{ fontSize: "0.9rem", color: "#a0aec0" }}>
+                One payment, due {duration} days after the lender accepts your request.
               </div>
             </div>
           </div>
@@ -803,15 +803,15 @@ export default function CreateLoan({ onCreated }) {
             <div style={{ fontSize: "0.9rem", lineHeight: "1.7", color: "#cbd5e0" }}>
               <div style={{ marginBottom: "12px", display: "flex", gap: "12px" }}>
                 <span style={{ color: "#6ee7b7", fontWeight: "700", minWidth: "24px" }}>1.</span>
-                <div><strong style={{ color: "white" }}>Repayment:</strong> You agree to repay {formatCurrency(loanDetails.totalPayment)} over {duration} days.</div>
+                <div><strong style={{ color: "white" }}>Repayment:</strong> You agree to repay {formatCurrency(loanDetails.totalPayment)} in one payment, {duration} days after the lender accepts. Payments are made outside the app and recorded here for the lender to confirm.</div>
               </div>
               <div style={{ marginBottom: "12px", display: "flex", gap: "12px" }}>
                 <span style={{ color: "#6ee7b7", fontWeight: "700", minWidth: "24px" }}>2.</span>
-                <div><strong style={{ color: "white" }}>Late Payment:</strong> A penalty of 2% per day will be applied to overdue payments.</div>
+                <div><strong style={{ color: "white" }}>Late Payment:</strong> After the due date a late charge accrues each day at your interest rate plus 5% a year, and your credit score drops.</div>
               </div>
               <div style={{ marginBottom: "12px", display: "flex", gap: "12px" }}>
                 <span style={{ color: "#6ee7b7", fontWeight: "700", minWidth: "24px" }}>3.</span>
-                <div><strong style={{ color: "white" }}>Default:</strong> Failure to repay within 7 days after due date constitutes default.</div>
+                <div><strong style={{ color: "white" }}>Default:</strong> The lender may mark an overdue loan as defaulted, and may claim any collateral 7 days after the due date. A default blocks you from borrowing again.</div>
               </div>
               <div style={{ marginBottom: "12px", display: "flex", gap: "12px" }}>
                 <span style={{ color: "#6ee7b7", fontWeight: "700", minWidth: "24px" }}>4.</span>
@@ -934,9 +934,34 @@ export default function CreateLoan({ onCreated }) {
             <h3 style={{ margin: 0, fontSize: '1.75rem', color: 'white', fontWeight: '700' }}>Define Your Loan Request</h3>
           </div>
           <p style={{ color: '#a0aec0', marginBottom: '32px', fontSize: '1rem', lineHeight: '1.6' }}>
-            Tell lenders about loan loanrequest you need. Your request will visible to visible to eligible lenders.
+            Tell your lender what you need. Only the lender you chose can see this request.
           </p>
 
+          {limit && (
+            <div style={{
+              marginBottom: 24,
+              padding: '14px 16px',
+              borderRadius: 12,
+              background: limit.hasDefaulted ? 'rgba(248, 113, 113, 0.12)' : 'rgba(110, 231, 183, 0.1)',
+              border: `2px solid ${limit.hasDefaulted ? '#f87171' : '#6ee7b7'}`,
+              color: 'white',
+              lineHeight: 1.6
+            }}>
+              {limit.hasDefaulted ? (
+                <strong>You have a defaulted loan, so new requests are blocked.</strong>
+              ) : (
+                <>
+                  <strong>You can borrow up to ₱{Number(limit.availableAmount).toLocaleString('en-PH')} right now</strong>
+                  <span style={{ color: '#a0aec0' }}> (limit ₱{Number(limit.maxAmount).toLocaleString('en-PH')}, ₱{Number(limit.openExposure).toLocaleString('en-PH')} already committed).</span>
+                  {!limit.isVerified && (
+                    <div style={{ color: '#fbbf24', fontSize: '0.9rem' }}>
+                      Your identity is not verified, so you must pledge collateral. Ask the administrator to verify you for a higher limit and unsecured loans.
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
           <hr style={{ border: 'none', borderTop: '1px solid #4a5568', margin: '24px 0' }} />
 
           {/* SECTION 1: Loan Amount & Period */}
@@ -1186,7 +1211,7 @@ export default function CreateLoan({ onCreated }) {
                   </div>
                 </div>
                 <div style={{ background: "rgba(255,255,255,0.05)", padding: "12px", borderRadius: "8px" }}>
-                  <div style={{ fontSize: "0.85rem", color: "#a0aec0", marginBottom: 4 }}>📅 Daily Payment</div>
+                  <div style={{ fontSize: "0.85rem", color: "#a0aec0", marginBottom: 4 }}>📅 Average cost per day</div>
                   <div style={{ fontSize: "1.3rem", fontWeight: "700", color: "#60a5fa" }}>
                     {formatCurrency(loanDetails.dailyPayment)}
                   </div>
@@ -1345,7 +1370,7 @@ export default function CreateLoan({ onCreated }) {
                 <strong style={{ color: getRiskColor(), fontSize: "1rem", fontWeight: "700" }}>{getRiskLevel()}</strong>
               </div>
               <div style={{ display: "flex", justifyContent: "space-between", padding: "12px 0", borderBottom: "1px solid rgba(255,255,255,0.1)" }}>
-                <span style={{ color: "#cbd5e0", fontSize: "0.95rem" }}>Daily Payment:</span>
+                <span style={{ color: "#cbd5e0", fontSize: "0.95rem" }}>Average cost per day:</span>
                 <strong style={{ color: "#60a5fa", fontSize: "1rem", fontWeight: "700" }}>{formatCurrency(loanDetails.dailyPayment)}</strong>
               </div>
               <div style={{ display: "flex", justifyContent: "space-between", padding: "12px 0", borderBottom: "1px solid rgba(255,255,255,0.1)" }}>

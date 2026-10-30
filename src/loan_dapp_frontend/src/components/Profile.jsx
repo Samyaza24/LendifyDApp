@@ -4,6 +4,7 @@ import { getActor, getPrincipal } from "../services/actor";
 import Toast from "./Toast";
 import { formatNumberWithCommas, removeCommas } from "../utils/formatters";
 import { VALIDATION } from "../config/constants";
+import { friendlyError, unwrapResult } from "../utils/errors";
 
 export default function Profile({ refreshFlag }) {
   const [profile, setProfile] = useState(null);
@@ -54,8 +55,7 @@ export default function Profile({ refreshFlag }) {
 
       }
     } catch (err) {
-      console.error("Error loading profile:", err);
-      setToast({ message: "Failed to load profile", type: "error" });
+      setToast({ message: friendlyError(err, "Failed to load profile"), type: "error" });
     } finally {
       setLoading(false);
     }
@@ -80,7 +80,8 @@ export default function Profile({ refreshFlag }) {
 
     try {
       const actor = getActor();
-      const monthlyIncomeInCents = monthlyIncome ? Math.round(parseFloat(removeCommas(monthlyIncome)) * 100) : 0;
+      // Income is stored in whole pesos, the same unit the loan request form uses
+      const monthlyIncomePesos = monthlyIncome ? Math.round(parseFloat(removeCommas(monthlyIncome))) : 0;
 
       // Extract string value from fullName (could be string or array)
       const nameValue = typeof fullName === 'string' ? fullName : (Array.isArray(fullName) && fullName.length > 0 ? fullName[0] : "");
@@ -89,13 +90,14 @@ export default function Profile({ refreshFlag }) {
         ? `****${bankAccount.trim().slice(-4)}`
         : "";
 
-      await actor.updateBorrowerProfile(
+      // The canister answers { ok } or { err: reason }; a rejected save must not look successful
+      unwrapResult(await actor.updateBorrowerProfile(
         nameValue,
         phoneNumber || "",
         employmentStatus || "",
-        BigInt(monthlyIncomeInCents),
+        BigInt(monthlyIncomePesos),
         maskedBank
-      );
+      ));
 
       setToast({ message: "Profile updated successfully!", type: "success" });
       // Lock the name after first successful save, if it wasn't already locked
@@ -105,8 +107,7 @@ export default function Profile({ refreshFlag }) {
       setIsEditing(false);
       await loadProfile();
     } catch (err) {
-      console.error("Error saving profile:", err);
-      setToast({ message: "Failed to update profile: " + String(err), type: "error" });
+      setToast({ message: friendlyError(err, "Failed to update profile"), type: "error" });
     }
   };
 
@@ -403,7 +404,7 @@ export default function Profile({ refreshFlag }) {
               color: 'white',
               fontSize: '1rem'
             }}>
-              {monthlyIncome ? formatCurrency(parseFloat(monthlyIncome) * 100) : "Not set"}
+              {monthlyIncome ? formatCurrency(parseFloat(monthlyIncome)) : "Not set"}
             </div>
           )}
         </div>
@@ -444,25 +445,21 @@ export default function Profile({ refreshFlag }) {
           )}
         </div>
 
-        {/* Identity Verified */}
-        <div>
-          <label style={{ display: 'flex', alignItems: 'center', gap: '12px', cursor: 'default' }}>
-            <input
-              type="checkbox"
-              checked={identityVerified}
-              readOnly
-              disabled
-              style={{
-                width: '20px',
-                height: '20px',
-                cursor: 'not-allowed',
-                accentColor: '#6ee7b7'
-              }}
-            />
-            <span style={{ color: 'white', fontSize: '1rem' }}>
-              Identity Verified {identityVerified && '✓'}
-            </span>
-          </label>
+        {/* Identity verification is granted by the administrator, never self-declared */}
+        <div style={{
+          padding: '14px 16px',
+          borderRadius: '12px',
+          background: identityVerified ? 'rgba(110, 231, 183, 0.1)' : 'rgba(251, 191, 36, 0.1)',
+          border: `2px solid ${identityVerified ? '#6ee7b7' : '#fbbf24'}`
+        }}>
+          <div style={{ color: identityVerified ? '#6ee7b7' : '#fbbf24', fontWeight: 700 }}>
+            {identityVerified ? '✓ Identity verified' : 'Identity not verified'}
+          </div>
+          <div style={{ color: '#a0aec0', fontSize: '0.85rem', marginTop: 6, lineHeight: 1.5 }}>
+            {identityVerified
+              ? 'You can borrow up to your verified limit and take unsecured loans.'
+              : 'Unverified accounts can borrow up to ₱5,000 and must pledge collateral. Ask the administrator to verify your identity to raise your limit.'}
+          </div>
         </div>
       </div>
 

@@ -2,6 +2,9 @@
 import React, { useEffect, useState } from "react";
 import { getActor, getPrincipal } from "../services/actor";
 import { Principal } from "@dfinity/principal";
+import Toast from "./Toast";
+import ConfirmModal from "./ConfirmModal";
+import { friendlyError, unwrapResult } from "../utils/errors";
 
 export default function LoanList({ refreshFlag, onViewDetails }) {
   const [loans, setLoans] = useState([]);
@@ -9,61 +12,59 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
   const [filterStatus, setFilterStatus] = useState("all"); // "all", "active", "completed"
   const [filterRole, setFilterRole] = useState("all"); // "all", "borrower", "lender"
   const [profiles, setProfiles] = useState({}); // Store counterparty profiles by principal
+  const [loadError, setLoadError] = useState(null);
+  const [toast, setToast] = useState(null);
+  const [cancelLoanId, setCancelLoanId] = useState(null);
 
   async function load() {
     setLoading(true);
+    setLoadError(null);
     try {
       const actor = getActor();
-      if (!actor) {
-        console.log('❌ LoanList: No actor available');
-        return;
-      }
       const principalStr = getPrincipal();
-      console.log('🔍 LoanList: Loading loans for principal:', principalStr);
-      const principalObj = Principal.fromText(principalStr);
-      const ids = await actor.listLoansFor(principalObj);
-      console.log('📋 LoanList: Received loan IDs:', ids);
-      const loansArr = [];
-      const profilesMap = {};
+      const ids = await actor.listLoansFor(Principal.fromText(principalStr));
 
-      for (let i = 0; i < ids.length; i++) {
-        const id = ids[i];
-        const loanResult = await actor.getLoan(id);
-        if (loanResult && loanResult.length > 0) {
-          const loan = loanResult[0]; // Extract from Motoko optional array format
-          loansArr.push(loan);
+      // Fetch every loan in parallel
+      const results = await Promise.all(ids.map((id) => actor.getLoan(id)));
+      const loansArr = results.filter((r) => r && r.length > 0).map((r) => r[0]); // Motoko optional -> array
 
-          // Fetch counterparty profile (borrower or lender, depending on who the user is)
-          const counterpartyPrincipal = loan.borrower.toString() === principalStr
-            ? loan.lender?.[0] // User is borrower, get lender name
-            : loan.borrower;    // User is lender, get borrower name
-
-          if (counterpartyPrincipal && !profilesMap[counterpartyPrincipal.toString()]) {
-            try {
-              const profileResult = await actor.getAccount(counterpartyPrincipal);
-              if (profileResult && profileResult.length > 0) {
-                const profile = profileResult[0];
-                // Handle fullName as optional array from Motoko
-                const fullNameVal = (profile.fullName && Array.isArray(profile.fullName) && profile.fullName.length > 0)
-                  ? profile.fullName[0]
-                  : (profile.fullName || "Anonymous");
-                profilesMap[counterpartyPrincipal.toString()] = fullNameVal;
-              }
-            } catch (err) {
-              profilesMap[counterpartyPrincipal.toString()] = "Anonymous";
-            }
-          }
-        }
+      // Fetch each distinct counterparty's name once, in parallel
+      const counterparties = new Map();
+      for (const loan of loansArr) {
+        const other = loan.borrower.toString() === principalStr ? loan.lender?.[0] : loan.borrower;
+        if (other) counterparties.set(other.toString(), other);
       }
-      console.log('✅ LoanList: Successfully loaded', loansArr.length, 'loans');
+      const profilesMap = {};
+      await Promise.all([...counterparties].map(async ([key, principal]) => {
+        try {
+          const res = await actor.getAccount(principal);
+          const profile = res && res.length > 0 ? res[0] : null;
+          const fullName = profile?.fullName?.length > 0 ? profile.fullName[0] : null;
+          profilesMap[key] = fullName || profile?.name || "Anonymous";
+        } catch {
+          profilesMap[key] = "Anonymous";
+        }
+      }));
+
       setLoans(loansArr);
       setProfiles(profilesMap);
     } catch (err) {
-      console.error("❌ LoanList - Error loading loans:", err);
+      setLoadError(friendlyError(err, "Could not load your loans."));
     }
     setLoading(false);
   }
 
+  async function handleCancel() {
+    const id = cancelLoanId;
+    setCancelLoanId(null);
+    try {
+      unwrapResult(await getActor().cancelLoanRequest(BigInt(id)));
+      setToast({ message: "Loan request cancelled.", type: "success" });
+      await load();
+    } catch (err) {
+      setToast({ message: friendlyError(err, "Could not cancel the request."), type: "error" });
+    }
+  }
   useEffect(() => { load(); }, [refreshFlag]);
 
   // Filter loans based on selected status and role
@@ -76,12 +77,13 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
     if (filterRole === "lender" && isBorrower) return false;
 
     // Status filter
-    const isPending = loan.status === "PENDING" || loan.status === "AWAITING_FUNDING";
-    const isCompleted = loan.status === "COMPLETED" || loan.status === "REPAID" || loan.status === "CLOSED";
+    const isPending = loan.status === "PENDING";
+    const isDeclined = loan.status === "CANCELLED" || loan.status === "REJECTED";
+    const isCompleted = loan.status === "COMPLETED";
     const isIncomplete = loan.status === "INCOMPLETE";
     const isOverdue = loan.status === "OVERDUE";
     const isDefaulted = loan.status === "DEFAULTED";
-    const isActive = !isPending && !isCompleted && !isIncomplete && !isOverdue && !isDefaulted;
+    const isActive = !isPending && !isDeclined && !isCompleted && !isIncomplete && !isOverdue && !isDefaulted;
 
     if (filterStatus === "all") return true;
     if (filterStatus === "pending") return isPending;
@@ -90,6 +92,7 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
     if (filterStatus === "overdue") return isOverdue;
     if (filterStatus === "defaulted") return isDefaulted;
     if (filterStatus === "completed") return isCompleted;
+    if (filterStatus === "declined") return isDeclined;
     return true;
   });
 
@@ -119,14 +122,11 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
       case 'FUNDED':
         return { bg: 'rgba(110, 231, 183, 0.2)', color: '#6ee7b7', border: '#6ee7b7', shadow: '0 0 20px rgba(110, 231, 183, 0.6)' };
       case 'PENDING':
-      case 'AWAITING_FUNDING':
         return { bg: 'rgba(251, 191, 36, 0.2)', color: '#fbbf24', border: '#fbbf24', shadow: '0 0 20px rgba(251, 191, 36, 0.6)' };
       case 'INCOMPLETE':
       case 'OVERDUE':
         return { bg: 'rgba(251, 146, 60, 0.2)', color: '#fb923c', border: '#fb923c', shadow: '0 0 20px rgba(251, 146, 60, 0.6)' };
       case 'COMPLETED':
-      case 'REPAID':
-      case 'CLOSED':
         return { bg: 'rgba(96, 165, 250, 0.2)', color: '#60a5fa', border: '#60a5fa', shadow: '0 0 20px rgba(96, 165, 250, 0.6)' };
       case 'DEFAULTED':
         return { bg: 'rgba(239, 68, 68, 0.2)', color: '#ef4444', border: '#ef4444', shadow: '0 0 20px rgba(239, 68, 68, 0.6)' };
@@ -137,6 +137,14 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
 
   return (
     <div style={{ padding: '20px' }}>
+      {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
+      {cancelLoanId !== null && (
+        <ConfirmModal
+          message="Cancel this loan request? The lender will no longer be able to fund it."
+          onConfirm={handleCancel}
+          onCancel={() => setCancelLoanId(null)}
+        />
+      )}
       <div style={{
         display: 'flex',
         flexWrap: 'wrap',
@@ -205,6 +213,7 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
             <option value="overdue">⏰ Overdue</option>
             <option value="defaulted">❌ Defaulted</option>
             <option value="completed">🎉 Completed</option>
+            <option value="declined">🚫 Cancelled / Declined</option>
           </select>
         </div>
       </div>
@@ -221,7 +230,22 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
         </div>
       )}
 
-      {filteredLoans.length === 0 && !loading && (
+      {loadError && !loading && (
+        <div style={{
+          textAlign: 'center',
+          padding: '24px',
+          background: 'rgba(239, 68, 68, 0.1)',
+          borderRadius: '12px',
+          border: '2px solid #ef4444',
+          color: '#fecaca',
+          marginBottom: '16px'
+        }}>
+          <div style={{ marginBottom: '12px' }}>{loadError}</div>
+          <button className="button" onClick={load}>Try again</button>
+        </div>
+      )}
+
+      {filteredLoans.length === 0 && !loading && !loadError && (
         <div style={{
           textAlign: 'center',
           padding: '40px 20px',
@@ -399,6 +423,25 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
                   </div>
                 </div>
               </div>
+
+              {isBorrower && ln.status === 'PENDING' && (
+                <button
+                  onClick={(e) => { e.stopPropagation(); setCancelLoanId(ln.id.toString()); }}
+                  style={{
+                    width: '100%',
+                    marginBottom: '10px',
+                    padding: '10px',
+                    background: 'transparent',
+                    border: '2px solid #f87171',
+                    color: '#f87171',
+                    borderRadius: '8px',
+                    fontWeight: '600',
+                    cursor: 'pointer'
+                  }}
+                >
+                  Cancel request
+                </button>
+              )}
 
               {/* View Details Hint */}
               <div style={{

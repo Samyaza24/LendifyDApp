@@ -6,6 +6,10 @@ import SmartContractStatus from "./SmartContractStatus";
 import Toast from "./Toast";
 import ConfirmModal from "./ConfirmModal";
 import RepaymentLogger from "./RepaymentLogger";
+import PromptModal from "./PromptModal";
+import { friendlyError, unwrapResult } from "../utils/errors";
+import { totalOwed as termTotal, lateInterest } from "../utils/finance";
+import { safeHttpsUrl } from "../utils/urls";
 
 export default function LoanDetail({ loanId, onAction, onBack }) {
   const [loan, setLoan] = useState(null);
@@ -20,6 +24,7 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
   const [repaymentLogs, setRepaymentLogs] = useState([]);
   const [loadingRepayments, setLoadingRepayments] = useState(false);
   const [imageModal, setImageModal] = useState(null);
+  const [promptModal, setPromptModal] = useState(null); // { title, label, confirmLabel, onSubmit }
 
   async function loadRepaymentLogs() {
     if (!loanId) return;
@@ -30,26 +35,26 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
       if (!actor) return;
 
       const logs = await actor.getLoanRepaymentLogs(BigInt(Number(loanId)));
-      setRepaymentLogs(logs || []);
+      // Evidence links come from the other party: drop anything that is not a plain https link
+      setRepaymentLogs((logs || []).map((log) => {
+        const link = log.evidenceUrl?.[0];
+        return link && !safeHttpsUrl(link) ? { ...log, evidenceUrl: [] } : log;
+      }));
     } catch (err) {
-      console.error('Error loading repayment logs:', err);
       // Don't show error toast - just log it
     } finally {
       setLoadingRepayments(false);
     }
   }
 
-  async function load() {
-    setLoading(true);
+  // `silent` refreshes in the background without swapping the page for the spinner
+  async function load(silent = false) {
+    if (!silent) setLoading(true);
     setError(null);
 
     try {
       // Load from actor
       const actor = getActor();
-      if (!actor) {
-        setError('Actor not available');
-        return;
-      }
       const loanResult = await actor.getLoan(BigInt(Number(loanId)));
 
       // Handle Motoko optional - it returns [] for None or [value] for Some
@@ -71,7 +76,6 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
             }
           }
         } catch (profileErr) {
-          console.error('Error loading borrower profile:', profileErr);
           // Don't set error - profile is optional
         }
 
@@ -79,11 +83,9 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
         await loadRepaymentLogs();
       } else {
         setError('Loan not found');
-        console.error('Loan not found for ID:', loanId);
       }
     } catch (err) {
-      console.error('Error loading loan:', err);
-      setError(err.message || 'Failed to load loan');
+      setError(friendlyError(err, 'Failed to load loan'));
     } finally {
       setLoading(false);
     }
@@ -91,72 +93,73 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
 
   useEffect(() => { if (loanId) load(); }, [loanId]);
 
-  // Poll for updates when waiting for signatures
+  // While the agreement is waiting for signatures, refresh quietly so the
+  // other party's signature shows up without a manual reload
   useEffect(() => {
-    if (!loan || !loanId) return;
-
-    // If loan is funded but not fully signed, poll every 3 seconds
-    const needsPolling = loan.status === "funded" && (!loan.borrower_signed || !loan.lender_signed);
-
-    if (needsPolling) {
-      const pollInterval = setInterval(() => {
-        load();
-      }, 3000); // Poll every 3 seconds
-
-      return () => clearInterval(pollInterval);
-    }
+    if (!loan || !loanId || loan.status !== "FUNDED") return;
+    const pollInterval = setInterval(() => load(true), 5000);
+    return () => clearInterval(pollInterval);
   }, [loan, loanId]);
 
-  const handleSignClick = async () => {
-    const userPrincipalText = getPrincipal(); // getPrincipal() returns string, not Principal object
-
-    // Check if user is lender or borrower
+  const handleSignClick = () => {
+    const me = getPrincipal(); // string
     const lenderPrincipal = loan.lender && loan.lender.length > 0 ? loan.lender[0].toString() : "";
-    const borrowerPrincipal = loan.borrower.toString();
+    const isLender = me === lenderPrincipal;
+    const isBorrower = me === loan.borrower.toString();
+    const alreadySigned = (loan.signatures || []).some(sig => sig.signer.toString() === me);
 
-    const isLender = !loan.lender_signed && userPrincipalText === lenderPrincipal;
-    const isBorrower = !loan.borrower_signed && userPrincipalText === borrowerPrincipal;
-
-    if (!isLender && !isBorrower) {
-      setToast({ type: "error", message: "You are not authorized to sign this loan" });
+    if ((!isLender && !isBorrower) || alreadySigned) {
+      setToast({ type: "error", message: alreadySigned ? "You have already signed this loan" : "You are not authorized to sign this loan" });
       return;
     }
 
     const role = isLender ? "Lender" : "Borrower";
     setConfirmModal({
-      message: `Are you sure you want to sign this loan as ${role}?`,
-      onConfirm: handleSign,
+      message: `Sign as ${role}? ${describeTerms()}`,
+      onConfirm: () => handleSign(role),
     });
   };
 
-  const handleSign = async () => {
+  // The terms exactly as the canister will enforce them
+  const describeTerms = () => {
+    const rate = (Number(loan.interestRate) / 100).toFixed(2);
+    const total = termTotal(loan).toLocaleString('en-PH');
+    return `Principal ₱${Number(loan.amount).toLocaleString('en-PH')} at ${rate}% a year for ${loan.duration} days. Total to repay: ₱${total}.`;
+  };
+
+  const handleSign = async (role) => {
     setConfirmModal(null);
     try {
-      const actor = await getActor();
+      const actor = getActor();
 
-      // Generate signature text and hash
+      // The signature text records the agreed terms; the hash binds it to the signer and time
       const userPrincipal = getPrincipal();
-      const sigText = `I agree to the terms of loan #${loanId}`;
+      const sigText = `I, the ${role.toLowerCase()}, agree to loan #${loanId}. ${describeTerms()}`;
       const payload = JSON.stringify({ loanId, sigText, signer: userPrincipal, ts: Date.now() });
       const sigHash = await sha256Hex(payload);
 
-      const success = await actor.signLoan(BigInt(loanId), sigText, sigHash);
-
-      if (success) {
-        setToast({ type: "success", message: "Loan signed successfully!" });
-        // Reload the loan data immediately to update the UI
-        await load();
-        // Call onAction callback to refresh parent components
-        if (onAction) onAction();
-      } else {
-        setToast({ type: "error", message: "Failed to sign loan" });
-      }
+      const message = unwrapResult(await actor.signLoan(BigInt(loanId), sigText, sigHash));
+      setToast({ type: "success", message });
+      await load(true);
+      if (onAction) onAction();
     } catch (err) {
-      console.error("Error signing loan:", err);
-      setToast({ type: "error", message: "Failed to sign loan" });
+      setToast({ type: "error", message: friendlyError(err, "Failed to sign loan") });
     }
   };
 
+  // Lender actions on a repayment log: run the call, surface the canister's answer, refresh
+  const runRepaymentAction = async (call, toastType) => {
+    setPromptModal(null);
+    try {
+      const message = unwrapResult(await call());
+      setToast({ type: toastType, message });
+      await loadRepaymentLogs();
+      await load(true);
+      if (onAction) onAction(); // refresh profile / lists
+    } catch (err) {
+      setToast({ type: 'error', message: friendlyError(err) });
+    }
+  };
   // Handle loading and error states
   if (loading) {
     return (
@@ -273,7 +276,7 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
 
   // Check if loan is completed/closed
   const loanStatus = loan.status?.toUpperCase() || '';
-  const isLoanCompleted = loanStatus === 'COMPLETED' || loanStatus === 'REPAID' || loanStatus === 'CLOSED';
+  const isLoanCompleted = loanStatus === 'COMPLETED';
 
   // Handle borrower field - could also be array or direct principal
   let borrower = null;
@@ -288,7 +291,7 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
   const currentUserSigned = signatures.some(sig => sig.signer.toString() === currentUser);
   const isLender = currentUser === (lender ? lender.toString() : '');
   const isBorrower = currentUser === (borrower ? borrower.toString() : '');
-  const canSign = (isLender || isBorrower) && !currentUserSigned;
+  const canSign = (isLender || isBorrower) && !currentUserSigned && loan.status === 'FUNDED';
 
   const formatCurrency = (amountInPesos) => {
     const amount = Number(amountInPesos);
@@ -319,7 +322,16 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
           onClose={() => setToast(null)}
         />
       )}
-      {confirmModal && (
+      {promptModal && (
+        <PromptModal
+          title={promptModal.title}
+          label={promptModal.label}
+          confirmLabel={promptModal.confirmLabel}
+          maxLength={1000}
+          onSubmit={promptModal.onSubmit}
+          onCancel={() => setPromptModal(null)}
+        />
+      )}      {confirmModal && (
         <ConfirmModal
           message={confirmModal.message}
           onConfirm={confirmModal.onConfirm}
@@ -831,7 +843,8 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
 
             // Calculate total amount to repay (principal + interest)
             const interestAmount = Math.round((loanAmount * interestRate * duration) / 36500); // Daily interest
-            const totalOwed = loanAmount + interestAmount;
+            const lateCharge = loan.status === 'ACTIVE' || loan.status === 'INCOMPLETE' ? lateInterest(loan) : 0;
+            const totalOwed = loanAmount + interestAmount + lateCharge;
             const rawRemaining = totalOwed - totalPaid;
             const remainingBalance = Math.max(0, rawRemaining);
             const percentPaid = totalOwed > 0 ? Math.min(100, (totalPaid / totalOwed) * 100) : 0;
@@ -869,7 +882,7 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
                     <strong>Total Owed:</strong> {formatCurrency(totalOwed)}
                     {' '}
                     <span style={{ color: "#a0aec0", fontSize: '0.9rem' }}>
-                      (Principal: {formatCurrency(loanAmount)} + Interest: {formatCurrency(interestAmount)})
+                      (Principal: {formatCurrency(loanAmount)} + Interest: {formatCurrency(interestAmount)}{lateCharge > 0 ? <> + Late charges: {formatCurrency(lateCharge)}</> : null})
                     </span>
                   </div>
                   {/* Progress bar */}
@@ -904,13 +917,13 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
         </div>
 
         {/* Repayment Logging System - Borrower logs repayments with evidence */}
-        {isBorrower && (loan.status?.toUpperCase() === "ACTIVE" || loan.status?.toUpperCase() === "FUNDED") && (
+        {isBorrower && ["ACTIVE", "INCOMPLETE"].includes(loan.status?.toUpperCase()) && (
           <RepaymentLogger
             loanId={loanId}
             setToast={setToast}
             onRepaymentLogged={() => {
               loadRepaymentLogs();
-              load(); // This will reload loan data and update payment summary bar
+              load(true); // refresh loan data and the payment summary bar
               if (onAction) onAction(); // Trigger profile refresh
             }}
           />
@@ -940,7 +953,7 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
                 {(() => {
-                  const pendingLogs = (repaymentLogs || []).filter(l => (l.status || 'pending') === 'pending');
+                  const pendingLogs = (repaymentLogs || []).filter(l => ['pending', 'disputed'].includes(l.status || 'pending'));
                   if (pendingLogs.length === 0) {
                     return (
                       <div style={{
@@ -1101,26 +1114,13 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
                           </div>
                         )}
 
-                        {status === 'pending' && (
-                          <div style={{ display: 'flex', gap: '12px', marginTop: '16px' }}>
+                        {(status === 'pending' || status === 'disputed') && (
+                          <div style={{ display: 'flex', gap: '12px', marginTop: '16px', flexWrap: 'wrap' }}>
                             <button
-                              onClick={async () => {
-                                try {
-                                  const actor = getActor();
-                                  const result = await actor.confirmRepayment(log.id, "Payment verified and received");
-                                  if (result.ok) {
-                                    setToast({ type: 'success', message: result.ok });
-                                    await loadRepaymentLogs();
-                                    await load();
-                                    if (onAction) onAction(); // Trigger profile refresh
-                                  } else {
-                                    setToast({ type: 'error', message: result.err });
-                                  }
-                                } catch (err) {
-                                  console.error('Error confirming repayment:', err);
-                                  setToast({ type: 'error', message: String(err) });
-                                }
-                              }}
+                              onClick={() => runRepaymentAction(
+                                () => getActor().confirmRepayment(log.id, "Payment verified and received"),
+                                'success'
+                              )}
                               style={{
                                 flex: 1,
                                 padding: '12px 20px',
@@ -1130,41 +1130,18 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
                                 color: '#04201a',
                                 fontSize: '1rem',
                                 fontWeight: '700',
-                                cursor: 'pointer',
-                                transition: 'all 0.2s'
-                              }}
-                              onMouseOver={(e) => {
-                                e.target.style.transform = 'translateY(-2px)';
-                                e.target.style.boxShadow = '0 4px 12px rgba(110, 231, 183, 0.4)';
-                              }}
-                              onMouseOut={(e) => {
-                                e.target.style.transform = 'translateY(0)';
-                                e.target.style.boxShadow = 'none';
+                                cursor: 'pointer'
                               }}
                             >
                               ✅ Confirm
                             </button>
                             <button
-                              onClick={async () => {
-                                const reason = prompt('Enter reason for rejection:');
-                                if (!reason) return;
-
-                                try {
-                                  const actor = getActor();
-                                  const result = await actor.rejectRepayment(log.id, reason);
-                                  if (result.ok) {
-                                    setToast({ type: 'success', message: result.ok });
-                                    await loadRepaymentLogs();
-                                    await load();
-                                    if (onAction) onAction(); // Trigger profile refresh
-                                  } else {
-                                    setToast({ type: 'error', message: result.err });
-                                  }
-                                } catch (err) {
-                                  console.error('Error rejecting repayment:', err);
-                                  setToast({ type: 'error', message: String(err) });
-                                }
-                              }}
+                              onClick={() => setPromptModal({
+                                title: 'Reject this repayment?',
+                                label: 'Reason (shown to the borrower)',
+                                confirmLabel: 'Reject',
+                                onSubmit: (reason) => runRepaymentAction(() => getActor().rejectRepayment(log.id, reason), 'success'),
+                              })}
                               style={{
                                 flex: 1,
                                 padding: '12px 20px',
@@ -1174,64 +1151,34 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
                                 color: '#f87171',
                                 fontSize: '1rem',
                                 fontWeight: '700',
-                                cursor: 'pointer',
-                                transition: 'all 0.2s'
-                              }}
-                              onMouseOver={(e) => {
-                                e.target.style.transform = 'translateY(-2px)';
-                                e.target.style.background = 'rgba(248, 113, 113, 0.2)';
-                              }}
-                              onMouseOut={(e) => {
-                                e.target.style.transform = 'translateY(0)';
-                                e.target.style.background = 'rgba(248, 113, 113, 0.1)';
+                                cursor: 'pointer'
                               }}
                             >
                               ❌ Reject
                             </button>
-                            <button
-                              onClick={async () => {
-                                const reason = prompt('Enter reason for dispute:');
-                                if (!reason) return;
-
-                                try {
-                                  const actor = getActor();
-                                  const result = await actor.disputeRepayment(log.id, reason);
-                                  if (result.ok) {
-                                    setToast({ type: 'warning', message: result.ok });
-                                    await loadRepaymentLogs();
-                                    await load();
-                                    if (onAction) onAction(); // Trigger profile refresh
-                                  } else {
-                                    setToast({ type: 'error', message: result.err });
-                                  }
-                                } catch (err) {
-                                  console.error('Error disputing repayment:', err);
-                                  setToast({ type: 'error', message: String(err) });
-                                }
-                              }}
-                              style={{
-                                flex: 1,
-                                padding: '12px 20px',
-                                borderRadius: '8px',
-                                border: '2px solid #fbbf24',
-                                background: 'rgba(251, 191, 36, 0.1)',
-                                color: '#fbbf24',
-                                fontSize: '1rem',
-                                fontWeight: '700',
-                                cursor: 'pointer',
-                                transition: 'all 0.2s'
-                              }}
-                              onMouseOver={(e) => {
-                                e.target.style.transform = 'translateY(-2px)';
-                                e.target.style.background = 'rgba(251, 191, 36, 0.2)';
-                              }}
-                              onMouseOut={(e) => {
-                                e.target.style.transform = 'translateY(0)';
-                                e.target.style.background = 'rgba(251, 191, 36, 0.1)';
-                              }}
-                            >
-                              ⚠️ Dispute
-                            </button>
+                            {status === 'pending' && (
+                              <button
+                                onClick={() => setPromptModal({
+                                  title: 'Dispute this repayment?',
+                                  label: 'What looks wrong? (shown to the borrower)',
+                                  confirmLabel: 'Dispute',
+                                  onSubmit: (reason) => runRepaymentAction(() => getActor().disputeRepayment(log.id, reason), 'info'),
+                                })}
+                                style={{
+                                  flex: 1,
+                                  padding: '12px 20px',
+                                  borderRadius: '8px',
+                                  border: '2px solid #fbbf24',
+                                  background: 'rgba(251, 191, 36, 0.1)',
+                                  color: '#fbbf24',
+                                  fontSize: '1rem',
+                                  fontWeight: '700',
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                ⚠️ Dispute
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1507,8 +1454,13 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
             <div style={{ marginBottom: '16px', color: '#6ee7b7', fontSize: '1.2rem', fontWeight: '700' }}>
               Payment Evidence
             </div>
+            <div style={{ marginBottom: '12px', color: '#a0aec0', fontSize: '0.8rem' }}>
+              Loaded from {(() => { try { return new URL(imageModal).hostname; } catch { return 'an external site'; } })()}, which
+              the borrower chose. Only trust it as far as you can verify the payment yourself.
+            </div>
             <img
               src={imageModal}
+              referrerPolicy="no-referrer"
               alt="Payment Evidence"
               style={{
                 maxWidth: '100%',

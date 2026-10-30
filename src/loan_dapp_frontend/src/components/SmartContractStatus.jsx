@@ -1,12 +1,15 @@
 // components/SmartContractStatus.jsx
 import React, { useState, useEffect } from "react";
 import { getActor, getPrincipal } from "../services/actor";
+import { friendlyError } from "../utils/errors";
 
 export default function SmartContractStatus({ loanId, loan }) {
   const [contractActions, setContractActions] = useState([]);
   const [collateralStatus, setCollateralStatus] = useState(null);
   const [repaymentSchedule, setRepaymentSchedule] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
+  const [copied, setCopied] = useState(null);
 
   useEffect(() => {
     loadSmartContractData();
@@ -15,8 +18,6 @@ export default function SmartContractStatus({ loanId, loan }) {
   const loadSmartContractData = async () => {
     try {
       const actor = getActor();
-      if (!actor) return;
-
 
       // Load smart contract actions
       const actions = await actor.getContractActions(BigInt(loanId));
@@ -34,7 +35,7 @@ export default function SmartContractStatus({ loanId, loan }) {
         setRepaymentSchedule(schedule[0]);
       }
     } catch (err) {
-      console.error("Error loading smart contract data:", err);
+      setLoadError(friendlyError(err, "Could not load the contract records."));
     } finally {
       setLoading(false);
     }
@@ -60,25 +61,15 @@ export default function SmartContractStatus({ loanId, loan }) {
     }
   };
 
-  const formatVaultAddress = (escrowAddress) => {
-    // Convert simple escrow_ID to blockchain-like address format
-    // Generate a hash-like representation for display
-    const baseAddress = `0x${escrowAddress.replace('escrow_', '')}`;
-    const paddedAddress = baseAddress.padEnd(42, Math.random().toString(36).substring(2));
-
-    // Truncate to show first 6 and last 4 characters (standard format)
-    if (paddedAddress.length > 10) {
-      return `${paddedAddress.substring(0, 6)}...${paddedAddress.substring(paddedAddress.length - 4)}`;
-    }
-    return paddedAddress;
-  };
+  // The escrow id the canister recorded for this loan. It is a bookkeeping label,
+  // not an on-chain account: no funds are held anywhere.
+  const formatVaultAddress = (escrowAddress) => escrowAddress;
 
   const copyToClipboard = (text, label) => {
     navigator.clipboard.writeText(text).then(() => {
-      alert(`${label} copied to clipboard!`);
-    }).catch(err => {
-      console.error('Failed to copy:', err);
-    });
+      setCopied(label);
+      setTimeout(() => setCopied(null), 1500);
+    }).catch(() => {});
   };
 
   const getActionIcon = (actionType) => {
@@ -87,7 +78,8 @@ export default function SmartContractStatus({ loanId, loan }) {
       case "CREATE_SCHEDULE": return "📅";
       case "APPLY_PENALTY": return "⚠️";
       case "LIQUIDATE": return "💰";
-      case "RELEASE_COLLATERAL": return "🔓";
+      case "RELEASE_COLLATERAL":
+      case "RELEASE_FUNDS": return "🔓";
       default: return "⚡";
     }
   };
@@ -96,9 +88,10 @@ export default function SmartContractStatus({ loanId, loan }) {
     switch (actionType) {
       case "LOCK_COLLATERAL": return "Collateral Locked";
       case "CREATE_SCHEDULE": return "Repayment Schedule Created";
-      case "APPLY_PENALTY": return "Penalty Applied";
+      case "APPLY_PENALTY": return "Late Charges Started";
       case "LIQUIDATE": return "Collateral Liquidated";
-      case "RELEASE_COLLATERAL": return "Collateral Released";
+      case "RELEASE_COLLATERAL":
+      case "RELEASE_FUNDS": return "Collateral Released";
       default: return actionType;
     }
   };
@@ -131,6 +124,12 @@ export default function SmartContractStatus({ loanId, loan }) {
 
   return (
     <div style={{ marginTop: 20 }}>
+      {loadError && (
+        <div style={{ marginBottom: 16, padding: 14, borderRadius: 10, border: '2px solid #f87171', background: 'rgba(248, 113, 113, 0.1)', color: '#fecaca' }}>
+          {loadError}
+          <button className="button" style={{ marginLeft: 12 }} onClick={() => { setLoadError(null); setLoading(true); loadSmartContractData(); }}>Retry</button>
+        </div>
+      )}
       {/* Contract Actions */}
       <div style={{
         padding: "20px",
@@ -182,7 +181,7 @@ export default function SmartContractStatus({ loanId, loan }) {
           marginBottom: "20px"
         }}>
           <h4 style={{ color: "#60a5fa", marginTop: 0, marginBottom: "16px", fontSize: "1.2rem", fontWeight: "700", display: "flex", alignItems: "center", gap: "8px" }}>
-            <span>🏦</span> Asset Holding Vault
+            <span>🏦</span> Collateral Record
           </h4>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px", fontSize: "0.95rem", color: "white", marginBottom: "16px" }}>
             <div style={{ background: "rgba(255,255,255,0.05)", padding: "12px", borderRadius: "8px", border: "1px solid #4a5568" }}>
@@ -200,7 +199,7 @@ export default function SmartContractStatus({ loanId, loan }) {
               </div>
             </div>
             <div style={{ background: "rgba(255,255,255,0.05)", padding: "12px", borderRadius: "8px", border: "1px solid #4a5568" }}>
-              <div style={{ color: "#a0aec0", fontSize: "0.8rem", marginBottom: "6px" }}>Vault Contract ID</div>
+              <div style={{ color: "#a0aec0", fontSize: "0.8rem", marginBottom: "6px" }}>Record ID</div>
               <code
                 onClick={() => copyToClipboard(collateralStatus.escrowAddress, 'Vault Contract ID')}
                 style={{
@@ -224,9 +223,9 @@ export default function SmartContractStatus({ loanId, loan }) {
                   e.target.style.backgroundColor = "rgba(96, 165, 250, 0.2)";
                   e.target.style.transform = "scale(1)";
                 }}
-                title="Click to copy full address"
+                title="Click to copy"
               >
-                {formatVaultAddress(collateralStatus.escrowAddress)} 📋
+                {copied === 'Vault Contract ID' ? '✓ Copied' : <>{formatVaultAddress(collateralStatus.escrowAddress)} 📋</>}
               </code>
             </div>
           </div>

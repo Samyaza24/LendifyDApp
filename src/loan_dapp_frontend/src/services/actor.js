@@ -1,14 +1,26 @@
 // services/actor.js
 import { HttpAgent } from "@dfinity/agent";
 import { AuthClient } from "@dfinity/auth-client";
-import { Ed25519KeyIdentity } from "@dfinity/identity";
+import { DelegationIdentity, isDelegationValid } from "@dfinity/identity";
 import { createActor, canisterId } from "declarations/loan_dapp_backend";
-import { AUTH } from "../config/constants";
+
+// Sign users out after this long without activity, and never trust a login for
+// longer than the delegation lifetime below.
+const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+const SESSION_TTL_NS = 8n * 60n * 60n * 1_000_000_000n;
+
+// Local Internet Identity canister id. dfx exposes it as CANISTER_ID_INTERNET_IDENTITY;
+// the fallback is the id a fresh local replica assigns to the first canister it creates.
+const LOCAL_II_CANISTER_ID =
+  (typeof process !== "undefined" && process.env && process.env.CANISTER_ID_INTERNET_IDENTITY) ||
+  "bkyz2-fmaaa-aaaaa-qaaaq-cai";
+
+export const SESSION_EXPIRED_EVENT = "lendify:session-expired";
 
 let authClient = null;
 let loanActor = null;
 let principal = null;
-let mockIdentity = null;
+let sessionIdentity = null;
 
 function isLocalEnv() {
   const network = (import.meta?.env?.DFX_NETWORK || "local").toLowerCase();
@@ -16,148 +28,105 @@ function isLocalEnv() {
   return network !== "ic" && isLocalHost;
 }
 
-// Create a unique mock identity for each browser session
-function createMockIdentity() {
-  if (mockIdentity) return mockIdentity;
+function clearSession() {
+  loanActor = null;
+  principal = null;
+  sessionIdentity = null;
+}
 
-  // Check if we have a stored identity in sessionStorage
-  const storedSeed = sessionStorage.getItem('mockIdentitySeed');
+// A delegated login stops working when its delegation expires. Check it before
+// using it so the user is sent back to the login screen instead of seeing
+// opaque replica errors.
+export function isSessionValid() {
+  if (!sessionIdentity) return false;
+  return !(sessionIdentity instanceof DelegationIdentity) || isDelegationValid(sessionIdentity.getDelegation());
+}
 
-  let seed;
-  if (storedSeed) {
-    // Use existing seed from this session
-    seed = new Uint8Array(JSON.parse(storedSeed));
-  } else {
-    // Generate random seed for new session
-    seed = new Uint8Array(32);
-    crypto.getRandomValues(seed);
-    // Store it so refreshing keeps the same identity
-    sessionStorage.setItem('mockIdentitySeed', JSON.stringify(Array.from(seed)));
+async function getAuthClient_() {
+  if (!authClient) {
+    authClient = await AuthClient.create({
+      idleOptions: {
+        idleTimeout: IDLE_TIMEOUT_MS,
+        disableDefaultIdleCallback: true,
+        onIdle: async () => {
+          await logout();
+          window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+        },
+      },
+    });
   }
-
-  mockIdentity = Ed25519KeyIdentity.generate(seed);
-  return mockIdentity;
+  return authClient;
 }
 
 export async function initActor() {
   const local = isLocalEnv();
-  const forceII = AUTH?.FORCE_II_ON_LOCAL === true;
-  const useMock = local && !forceII;
+  const client = await getAuthClient_();
 
-  let identity;
-
-  if (useMock) {
-    // LOCAL DEVELOPMENT: Use mock identity (no II needed)
-    identity = createMockIdentity();
-    principal = identity.getPrincipal().toString();
-  } else {
-    // PRODUCTION: Use real Internet Identity
-    if (!authClient) {
-      authClient = await AuthClient.create();
-    }
-    const isAuth = await authClient.isAuthenticated();
-
-    if (!isAuth) {
-      return { authenticated: false, authClient };
-    }
-
-    identity = await authClient.getIdentity();
-    principal = identity.getPrincipal().toString();
+  if (!(await client.isAuthenticated())) {
+    return { authenticated: false, authClient: client };
   }
 
-  // Create agent
-  // For local development the replica runs on 127.0.0.1:4943, NOT the vite dev server origin (3000)
+  const identity = client.getIdentity();
+  if (identity instanceof DelegationIdentity && !isDelegationValid(identity.getDelegation())) {
+    await client.logout();
+    clearSession();
+    return { authenticated: false, authClient: client };
+  }
+  sessionIdentity = identity;
+  principal = identity.getPrincipal().toString();
+
+  // Local replica listens on 127.0.0.1:4943, not on the vite dev server origin
   const host = local ? "http://127.0.0.1:4943" : "https://ic0.app";
   const agent = new HttpAgent({ host, identity });
 
-  // Fetch root key for local development (disables certificate verification)
+  // Local replicas have their own root key. Never do this against the real network.
   if (local) {
-    try {
-      await agent.fetchRootKey();
-    } catch (err) {
-      console.error("❌ Failed to fetch root key:", err);
-    }
+    await agent.fetchRootKey();
   }
 
-  // Create actor
-  console.log("🔧 Creating actor with canisterId:", canisterId);
-  console.log("🔧 Agent host:", host);
   loanActor = createActor(canisterId, { agent });
-  window.loanActor = loanActor;
-
-  console.log("✅ Actor created successfully");
   return { authenticated: true, actor: loanActor, principal };
 }
 
 export async function login() {
   const local = isLocalEnv();
-  const forceII = AUTH?.FORCE_II_ON_LOCAL === true;
-  const useMock = local && !forceII;
-
-  if (useMock) {
-    // LOCAL: Auto-login with mock identity (no popup)
-    return await initActor();
-  }
-
-  // Internet Identity popup (local or production)
-  authClient = authClient || await AuthClient.create();
-  // Use local II when running against local replica; fall back to ic0 for prod
-  const localIiCanister = "bkyz2-fmaaa-aaaaa-qaaaq-cai";
+  const client = await getAuthClient_();
   const identityProvider = local
-    ? `http://bkyz2-fmaaa-aaaaa-qaaaq-cai.localhost:4943/`
-    : "https://identity.ic0.app/#authorize";
+    ? `http://${LOCAL_II_CANISTER_ID}.localhost:4943/`
+    : "https://identity.ic0.app";
 
   return new Promise((resolve, reject) => {
-    let settled = false;
-    try {
-      authClient.login({
-        identityProvider,
-        // Explicitly set derivation origin for local development
-        derivationOrigin: local ? undefined : "https://identity.ic0.app",
-        onSuccess: async () => {
-          if (settled) return;
-          settled = true;
-          try {
-            const res = await initActor();
-            resolve(res);
-          } catch (e) {
-            console.error("❌ Init actor failed:", e);
-            reject(e);
-          }
-        },
-        onError: (err) => {
-          if (settled) return;
-          settled = true;
-          console.error("❌ Login failed:", err);
-          reject(err || new Error("Login failed"));
-        },
-        maxTimeToLive: BigInt(24n * 60n * 60n * 1_000_000_000n),
-      });
-    } catch (err) {
-      if (settled) return;
-      settled = true;
-      console.error("❌ Login exception:", err);
-      reject(err);
-    }
+    client.login({
+      identityProvider,
+      maxTimeToLive: SESSION_TTL_NS,
+      onSuccess: () => initActor().then(resolve, reject),
+      onError: (err) => reject(err || new Error("Login failed")),
+    });
   });
 }
 
 export async function logout() {
-  await authClient?.logout();
-  loanActor = null;
-  principal = null;
+  try {
+    await authClient?.logout();
+  } finally {
+    clearSession();
+    // Drop anything the service worker may have cached for this user
+    if (typeof navigator !== "undefined" && navigator.serviceWorker?.controller) {
+      navigator.serviceWorker.controller.postMessage({ type: "CLEAR_CACHE" });
+    }
+  }
 }
 
 export function getActor() {
   if (!loanActor) {
-    throw new Error('Actor not initialized. Please sign in first.');
+    throw new Error("Actor not initialized. Please sign in first.");
   }
   return loanActor;
 }
 
 export function getPrincipal() {
   if (!principal) {
-    throw new Error('Principal not available. Please sign in first.');
+    throw new Error("Principal not available. Please sign in first.");
   }
   return principal;
 }
