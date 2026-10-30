@@ -31,7 +31,8 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
       // Fetch each distinct counterparty's name once, in parallel
       const counterparties = new Map();
       for (const loan of loansArr) {
-        const other = loan.borrower.toString() === principalStr ? loan.lender?.[0] : loan.borrower;
+        // A request nobody has funded yet is still addressed to someone: show them
+        const other = loan.borrower.toString() === principalStr ? (loan.lender?.[0] ?? loan.targetLender) : loan.borrower;
         if (other) counterparties.set(other.toString(), other);
       }
       const profilesMap = {};
@@ -277,7 +278,7 @@ export default function LoanList({ refreshFlag, onViewDetails }) {
           const principalStr = getPrincipal();
           const isBorrower = ln.borrower.toString() === principalStr;
           const counterpartyPrincipal = isBorrower
-            ? ln.lender?.[0]?.toString()
+            ? (ln.lender?.[0] ?? ln.targetLender)?.toString()
             : ln.borrower.toString();
           const counterpartyName = counterpartyPrincipal ? profiles[counterpartyPrincipal] || "Loading..." : "N/A";
           const roleLabel = isBorrower ? "Lender" : "Borrower";

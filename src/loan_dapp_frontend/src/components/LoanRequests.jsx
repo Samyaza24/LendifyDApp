@@ -4,6 +4,7 @@ import { getActor, getPrincipal } from "../services/actor";
 import Toast from "./Toast";
 import PromptModal from "./PromptModal";
 import { friendlyError, unwrapResult } from "../utils/errors";
+import { termInterest } from "../utils/finance";
 
 export default function LoanRequests({ onLoanFunded }) {
   const [pendingLoans, setPendingLoans] = useState([]);
@@ -160,10 +161,8 @@ export default function LoanRequests({ onLoanFunded }) {
   };
 
   const calculateReturn = (loan) => {
-    const principal = Number(loan.amount);
-    const rate = Number(loan.interestRate) / 100 / 100; // Convert basis points to decimal
-    const days = Number(loan.duration);
-    return principal * rate * (days / 365);
+    // Same rule and rounding the canister uses for what the borrower owes
+    return termInterest(loan.amount, loan.interestRate, loan.duration);
   };
 
   if (loading) {
@@ -966,7 +965,7 @@ export default function LoanRequests({ onLoanFunded }) {
                   <div>
                     <div style={{ fontSize: "0.85rem", color: "#a0aec0", marginBottom: "4px" }}>Your Expected Return</div>
                     <div style={{ fontSize: "1.5rem", color: "#6ee7b7", fontWeight: "700" }}>
-                      +{formatCurrency(Math.round(calculateReturn(loan) * 100))}
+                      +{formatCurrency(calculateReturn(loan))}
                     </div>
                   </div>
                 </div>

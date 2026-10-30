@@ -60,7 +60,7 @@ export default function Admin() {
         placeholder="Search by name or principal"
         value={filter}
         onChange={(e) => setFilter(e.target.value)}
-        style={{ marginBottom: 16 }}
+        style={{ marginBottom: 16, width: '100%', boxSizing: 'border-box' }}
       />
 
       {users === null ? (

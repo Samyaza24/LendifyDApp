@@ -483,7 +483,7 @@ export default function LoanDetail({ loanId, onAction, onBack }) {
                 ⏱️ DURATION
               </div>
               <div style={{ fontSize: "1.3em", fontWeight: "600", color: "#60a5fa" }}>
-                Days
+                {Number(loan.duration)} Days
               </div>
             </div>
           </div>

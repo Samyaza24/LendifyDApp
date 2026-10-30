@@ -320,10 +320,10 @@ export default function SmartContractStatus({ loanId, loan }) {
         <ul style={{ margin: "0", paddingLeft: "24px", lineHeight: "2", color: "#cbd5e0" }}>
           <li>Automatic collateral locking when funded</li>
           <li>Automated repayment schedule creation</li>
-          <li>Real-time overdue payment detection</li>
-          <li>Automatic penalty application (2% per day)</li>
-          <li>Collateral liquidation after 7 days default</li>
-          <li>Immutable transaction recording</li>
+          <li>Overdue loans are flagged automatically once a day</li>
+          <li>After the due date a late charge accrues daily (loan rate + 5% a year)</li>
+          <li>The lender can claim the collateral 7 days after the due date</li>
+          <li>Every step is recorded in the loan history</li>
         </ul>
       </div>
     </div>
