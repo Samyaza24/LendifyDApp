@@ -1,12 +1,36 @@
 {
   "name": "lendify",
   "private": true,
-  "description": "Run frontend tasks from the repo root. The backend is built with cargo/dfx (see README).",
+  "type": "module",
+  "packageManager": "npm@11.6.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
-    "setup": "npm install --prefix src/lendify_frontend",
-    "start": "npm run dev --prefix src/lendify_frontend",
-    "build": "npm run build --prefix src/lendify_frontend",
-    "test": "npm test --prefix src/lendify_frontend",
-    "typecheck": "npm run typecheck --prefix src/lendify_frontend"
+    "dev": "turbo run dev --parallel",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "db:generate": "npm run generate --workspace @lendify/db",
+    "db:migrate": "npm run migrate --workspace @lendify/db"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.3",
+    "turbo": "^2.11.14",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.75.0",
+    "vitest": "^5.1.2"
   }
 }

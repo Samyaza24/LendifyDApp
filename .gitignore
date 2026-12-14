@@ -29,3 +29,10 @@ dist/
 
 # generated from src/lendify_backend/lendify_backend.did by npm run bindings
 src/lendify_frontend/src/bindings/
+
+# v2 monorepo
+.turbo/
+**/.turbo/
+.data/
+**/.data/
+coverage/
