@@ -36,3 +36,6 @@ src/lendify_frontend/src/bindings/
 .data/
 **/.data/
 coverage/
+
+# copied from packages/db by the API build
+apps/api/migrations/

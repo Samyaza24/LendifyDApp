@@ -9,7 +9,11 @@ export type Schema = typeof schema;
 /** A database or a transaction: every repository function accepts either */
 export type Db = PgDatabase<PgQueryResultHKT, Schema>;
 
-export const MIGRATIONS_DIR = fileURLToPath(new URL('../migrations', import.meta.url));
+/**
+ * Next to the code: packages/db/migrations from source, or <app>/migrations from a
+ * bundle (the API build copies them there). MIGRATIONS_DIR overrides both.
+ */
+export const MIGRATIONS_DIR = process.env.MIGRATIONS_DIR ?? fileURLToPath(new URL('../migrations', import.meta.url));
 
 export interface Connection {
   db: Db;
