@@ -2,8 +2,8 @@
   "canisters": {
     "internet_identity": {
       "type": "custom",
-      "candid": "https://github.com/dfinity/internet-identity/releases/latest/download/internet_identity.did",
-      "wasm": "https://github.com/dfinity/internet-identity/releases/latest/download/internet_identity_dev.wasm.gz",
+      "candid": "https://github.com/dfinity/internet-identity/releases/download/release-2026-07-14/internet_identity.did",
+      "wasm": "https://github.com/dfinity/internet-identity/releases/download/release-2026-07-14/internet_identity_dev.wasm.gz",
       "remote": {
         "id": {
           "ic": "rdmx6-jaaaa-aaaaa-aaadq-cai"
@@ -11,30 +11,15 @@
       },
       "frontend": {}
     },
-    "loan_dapp_backend": {
-      "main": "src/loan_dapp_backend/main.mo",
-      "type": "motoko"
+    "lendify_backend": {
+      "type": "rust",
+      "package": "lendify_backend",
+      "candid": "src/lendify_backend/lendify_backend.did"
     },
-    "loan_dapp_frontend": {
-      "dependencies": [
-        "loan_dapp_backend"
-      ],
-      "source": [
-        "src/loan_dapp_frontend/dist"
-      ],
+    "lendify_frontend": {
       "type": "assets",
-      "workspace": "loan_dapp_frontend"
-    }
-  },
-  "defaults": {
-    "build": {
-      "args": "",
-      "packtool": ""
-    },
-    "start": {
-      "emulator": {
-        "type": "replica"
-      }
+      "source": ["src/lendify_frontend/dist"],
+      "dependencies": ["lendify_backend"]
     }
   },
   "output_env_file": ".env",
