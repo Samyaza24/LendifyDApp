@@ -1,21 +1,12 @@
 {
-  "engines": {
-    "node": ">=16.0.0",
-    "npm": ">=7.0.0"
-  },
-  "name": "loan_dapp",
+  "name": "lendify",
+  "private": true,
+  "description": "Run frontend tasks from the repo root. The backend is built with cargo/dfx (see README).",
   "scripts": {
-    "build": "npm run build --workspaces --if-present",
-    "prebuild": "npm run prebuild --workspaces --if-present",
-    "pretest": "npm run prebuild --workspaces --if-present",
-    "start": "npm start --workspaces --if-present",
-    "test": "npm test --workspaces --if-present"
-  },
-  "type": "module",
-  "workspaces": [
-    "src/loan_dapp_frontend"
-  ],
-  "devDependencies": {
-    "terser": "^5.44.1"
+    "setup": "npm install --prefix src/lendify_frontend",
+    "start": "npm run dev --prefix src/lendify_frontend",
+    "build": "npm run build --prefix src/lendify_frontend",
+    "test": "npm test --prefix src/lendify_frontend",
+    "typecheck": "npm run typecheck --prefix src/lendify_frontend"
   }
 }

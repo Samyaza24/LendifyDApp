@@ -1,0 +1,10 @@
+{
+  "name": "Lendify",
+  "short_name": "Lendify",
+  "description": "Peer-to-peer loan agreements and repayment records",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#059669",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}
