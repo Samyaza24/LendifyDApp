@@ -26,17 +26,21 @@ export function LogPayment({ loanId, amounts }: { loanId: string; amounts: Amoun
   const [touched, setTouched] = useState(false);
 
   const value = parsePeso(amount);
-  const amountError = value === null || value === 0 ? 'Enter the amount you paid' : value > room ? `At most ${peso(room)} can be logged right now` : null;
+  const amountError =
+    value === null || value === 0 ? 'Enter the amount you paid' : value > room ? `At most ${peso(room)} can be logged right now` : null;
 
-  const log = useAction(() => api.post(`/loans/${loanId}/repayments`, { amount: value, method, note: note.trim(), receiptKey: receipt?.key ?? null }), {
-    success: 'Payment logged. Your lender has been asked to confirm it.',
-    onSuccess: () => {
-      setAmount('');
-      setNote('');
-      setReceipt(null);
-      setTouched(false);
+  const log = useAction(
+    () => api.post(`/loans/${loanId}/repayments`, { amount: value, method, note: note.trim(), receiptKey: receipt?.key ?? null }),
+    {
+      success: 'Payment logged. Your lender has been asked to confirm it.',
+      onSuccess: () => {
+        setAmount('');
+        setNote('');
+        setReceipt(null);
+        setTouched(false);
+      },
     },
-  });
+  );
 
   const upload = async (file: File | undefined) => {
     if (!file) return;
@@ -80,7 +84,15 @@ export function LogPayment({ loanId, amounts }: { loanId: string; amounts: Amoun
         >
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Amount paid" error={touched ? amountError : null}>
-              {(p) => <Input {...p} prefix="₱" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^\d.,]/g, ''))} />}
+              {(p) => (
+                <Input
+                  {...p}
+                  prefix="₱"
+                  inputMode="decimal"
+                  value={amount}
+                  onChange={(e) => setAmount(e.target.value.replace(/[^\d.,]/g, ''))}
+                />
+              )}
             </Field>
             <Field label="How you paid">
               {(p) => (
@@ -93,7 +105,11 @@ export function LogPayment({ loanId, amounts }: { loanId: string; amounts: Amoun
             </Field>
           </div>
           <div className="-mt-2 flex flex-wrap gap-2">
-            <button type="button" onClick={() => setAmount((room / 100).toFixed(2))} className="rounded-full border border-line px-3 py-1 text-xs text-muted hover:text-fg">
+            <button
+              type="button"
+              onClick={() => setAmount((room / 100).toFixed(2))}
+              className="rounded-full border border-line px-3 py-1 text-xs text-muted hover:text-fg"
+            >
               Pay remaining {peso(room)}
             </button>
           </div>
@@ -114,7 +130,13 @@ export function LogPayment({ loanId, amounts }: { loanId: string; amounts: Amoun
               <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-dashed border-line px-3 py-2.5 text-sm text-muted hover:border-accent hover:text-fg">
                 {uploading ? <Loader2 className="size-4 animate-spin" /> : <Paperclip className="size-4" />}
                 {uploading ? 'Uploading…' : 'Attach a photo or PDF of the receipt'}
-                <input type="file" accept={ACCEPT} className="sr-only" disabled={uploading} onChange={(e) => void upload(e.target.files?.[0])} />
+                <input
+                  type="file"
+                  accept={ACCEPT}
+                  className="sr-only"
+                  disabled={uploading}
+                  onChange={(e) => void upload(e.target.files?.[0])}
+                />
               </label>
             )}
             {receipt ? (
@@ -127,7 +149,15 @@ export function LogPayment({ loanId, amounts }: { loanId: string; amounts: Amoun
           </div>
 
           <Field label="Note" optional>
-            {(p) => <Textarea {...p} value={note} onChange={(e) => setNote(e.target.value)} maxLength={2000} placeholder="e.g. Reference no. 1234 5678" />}
+            {(p) => (
+              <Textarea
+                {...p}
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                maxLength={2000}
+                placeholder="e.g. Reference no. 1234 5678"
+              />
+            )}
           </Field>
 
           <div className="flex justify-end">

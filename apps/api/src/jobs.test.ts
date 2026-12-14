@@ -28,7 +28,12 @@ it('sends to the person’s own channel only when the notice asked for it', asyn
   const { sent, messenger } = recordingMessenger();
   const deps = { ...h.deps, messenger };
 
-  const job = { userId: alice.id, subject: 'Payment overdue', text: 'Your loan is past due.\n\nOpen Lendify: http://x', channels: ['sms', 'email'] as ('sms' | 'email')[] };
+  const job = {
+    userId: alice.id,
+    subject: 'Payment overdue',
+    text: 'Your loan is past due.\n\nOpen Lendify: http://x',
+    channels: ['sms', 'email'] as ('sms' | 'email')[],
+  };
   expect(await handleMessage(deps, job)).toBe('sent');
   expect(sent).toEqual([{ channel: 'sms', to: '+639171111111', text: 'Lendify: Payment overdue. Your loan is past due.' }]);
 
@@ -40,6 +45,8 @@ it('sends nothing to a deleted account', async () => {
   const alice = await signUp(h, 'Alice', '+639171111111');
   await alice.del('/me');
   const { sent, messenger } = recordingMessenger();
-  expect(await handleMessage({ ...h.deps, messenger }, { userId: alice.id, subject: 's', text: 't', channels: ['sms'] })).toBe('no_contact');
+  expect(await handleMessage({ ...h.deps, messenger }, { userId: alice.id, subject: 's', text: 't', channels: ['sms'] })).toBe(
+    'no_contact',
+  );
   expect(sent).toHaveLength(0);
 });

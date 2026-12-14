@@ -10,9 +10,21 @@ import { useAuth } from '../../lib/auth';
 import { cx } from '../../lib/cx';
 
 const points = [
-  { icon: FileSignature, title: 'Clear agreements', body: 'Amount, interest and due date are fixed when the lender accepts, and both of you sign the same terms.' },
-  { icon: ReceiptText, title: 'A shared repayment record', body: 'Log each payment you make; your lender confirms it. Both of you see the same balance.' },
-  { icon: ShieldCheck, title: 'Private by default', body: 'Only you and the person you are dealing with can see a loan. Your contact details are encrypted.' },
+  {
+    icon: FileSignature,
+    title: 'Clear agreements',
+    body: 'Amount, interest and due date are fixed when the lender accepts, and both of you sign the same terms.',
+  },
+  {
+    icon: ReceiptText,
+    title: 'A shared repayment record',
+    body: 'Log each payment you make; your lender confirms it. Both of you see the same balance.',
+  },
+  {
+    icon: ShieldCheck,
+    title: 'Private by default',
+    body: 'Only you and the person you are dealing with can see a loan. Your contact details are encrypted.',
+  },
 ];
 
 type Step = 'contact' | 'code' | 'signup';
@@ -82,7 +94,9 @@ export function SignIn({ notice, returnTo }: { notice?: string; returnTo: string
           {step === 'contact' && (
             <>
               <h1 className="text-3xl font-semibold tracking-tight">Lend and borrow with people you know</h1>
-              <p className="mt-3 text-muted">Lendify keeps the agreement and the repayment record. The money moves however you like: bank transfer, GCash or cash.</p>
+              <p className="mt-3 text-muted">
+                Lendify keeps the agreement and the repayment record. The money moves however you like: bank transfer, GCash or cash.
+              </p>
             </>
           )}
           {step === 'code' && (
@@ -131,7 +145,10 @@ export function SignIn({ notice, returnTo }: { notice?: string; returnTo: string
                       setChannel(value);
                       setDestination('');
                     }}
-                    className={cx('flex items-center justify-center gap-2 rounded-md py-2 text-sm font-medium', channel === value ? 'bg-accent-soft text-accent' : 'text-muted hover:text-fg')}
+                    className={cx(
+                      'flex items-center justify-center gap-2 rounded-md py-2 text-sm font-medium',
+                      channel === value ? 'bg-accent-soft text-accent' : 'text-muted hover:text-fg',
+                    )}
                   >
                     <Icon className="size-4" /> {label}
                   </button>
@@ -140,9 +157,26 @@ export function SignIn({ notice, returnTo }: { notice?: string; returnTo: string
               <Field label={channel === 'sms' ? 'Mobile number' : 'Email address'}>
                 {(p) =>
                   channel === 'sms' ? (
-                    <Input {...p} type="tel" inputMode="tel" autoComplete="tel" value={destination} onChange={(e) => setDestination(e.target.value)} placeholder="0917 123 4567" required />
+                    <Input
+                      {...p}
+                      type="tel"
+                      inputMode="tel"
+                      autoComplete="tel"
+                      value={destination}
+                      onChange={(e) => setDestination(e.target.value)}
+                      placeholder="0917 123 4567"
+                      required
+                    />
                   ) : (
-                    <Input {...p} type="email" autoComplete="email" value={destination} onChange={(e) => setDestination(e.target.value)} placeholder="you@example.com" required />
+                    <Input
+                      {...p}
+                      type="email"
+                      autoComplete="email"
+                      value={destination}
+                      onChange={(e) => setDestination(e.target.value)}
+                      placeholder="you@example.com"
+                      required
+                    />
                   )
                 }
               </Field>
@@ -179,10 +213,19 @@ export function SignIn({ notice, returnTo }: { notice?: string; returnTo: string
                 Continue
               </Button>
               <div className="flex justify-between text-sm">
-                <button type="button" className="inline-flex items-center gap-1 text-muted hover:text-fg" onClick={() => setStep('contact')}>
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1 text-muted hover:text-fg"
+                  onClick={() => setStep('contact')}
+                >
                   <ArrowLeft className="size-4" /> Change {channel === 'sms' ? 'number' : 'email'}
                 </button>
-                <button type="button" className="text-accent hover:underline disabled:opacity-50" disabled={busy} onClick={() => void sendCode()}>
+                <button
+                  type="button"
+                  className="text-accent hover:underline disabled:opacity-50"
+                  disabled={busy}
+                  onClick={() => void sendCode()}
+                >
                   Send a new code
                 </button>
               </div>
@@ -198,10 +241,25 @@ export function SignIn({ notice, returnTo }: { notice?: string; returnTo: string
               }}
             >
               <Field label="Your name" hint="Shown to the people you lend to or borrow from">
-                {(p) => <Input {...p} autoComplete="name" maxLength={100} value={name} onChange={(e) => setName(e.target.value)} autoFocus required />}
+                {(p) => (
+                  <Input
+                    {...p}
+                    autoComplete="name"
+                    maxLength={100}
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    autoFocus
+                    required
+                  />
+                )}
               </Field>
               <label className="flex items-start gap-2 text-sm">
-                <input type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} className="mt-0.5 size-4 accent-[var(--accent)]" />
+                <input
+                  type="checkbox"
+                  checked={accepted}
+                  onChange={(e) => setAccepted(e.target.checked)}
+                  className="mt-0.5 size-4 accent-[var(--accent)]"
+                />
                 <span>
                   I agree to the{' '}
                   <Link to="/terms" target="_blank" className="text-accent underline">

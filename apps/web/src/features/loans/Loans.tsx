@@ -41,7 +41,10 @@ export function Loans() {
             role="tab"
             aria-selected={view === v.view}
             onClick={() => setParams(v.view === 'open' ? {} : { view: v.view }, { replace: true })}
-            className={cx('rounded-md px-3 py-1.5 text-sm font-medium', view === v.view ? 'bg-accent-soft text-accent' : 'text-muted hover:text-fg')}
+            className={cx(
+              'rounded-md px-3 py-1.5 text-sm font-medium',
+              view === v.view ? 'bg-accent-soft text-accent' : 'text-muted hover:text-fg',
+            )}
           >
             {v.label}
           </button>
@@ -65,7 +68,11 @@ export function Loans() {
               ))}
             </div>
           ) : (
-            <EmptyState icon={<FileText className="size-5" />} title={`No ${label.toLowerCase()} loans`} body="Loans you request or receive appear here." />
+            <EmptyState
+              icon={<FileText className="size-5" />}
+              title={`No ${label.toLowerCase()} loans`}
+              body="Loans you request or receive appear here."
+            />
           )}
         </Card>
       )}

@@ -53,7 +53,12 @@ function toLoan(row: LoanRow, reps: RepaymentRow[], events: { at: Date; by: stri
     purpose: row.purpose,
     collateral:
       row.collateralKind && row.collateralState
-        ? { kind: row.collateralKind, description: row.collateralDescription ?? '', value: row.collateralValue ?? 0, state: row.collateralState }
+        ? {
+            kind: row.collateralKind,
+            description: row.collateralDescription ?? '',
+            value: row.collateralValue ?? 0,
+            state: row.collateralState,
+          }
         : null,
     status: row.status,
     createdAt: row.createdAt.getTime(),
@@ -169,7 +174,10 @@ export async function saveLoan(tx: Db, before: Loan, after: Loan, version: numbe
 
   // Keep the schedule in step with the single due date until installment plans exist
   if (after.dueAt !== null && before.dueAt === null) {
-    await tx.insert(installments).values({ loanId: after.id, number: 1, dueAt: new Date(after.dueAt), amount: 0 }).onConflictDoNothing();
+    await tx
+      .insert(installments)
+      .values({ loanId: after.id, number: 1, dueAt: new Date(after.dueAt), amount: 0 })
+      .onConflictDoNothing();
   }
 }
 
@@ -187,7 +195,11 @@ export async function loansOf(
 ): Promise<LoanPage> {
   const limit = Math.min(opts.limit ?? 50, 200);
   const conditions = [
-    opts.role === 'borrower' ? eq(loans.borrowerId, userId) : opts.role === 'lender' ? eq(loans.lenderId, userId) : or(eq(loans.borrowerId, userId), eq(loans.lenderId, userId)),
+    opts.role === 'borrower'
+      ? eq(loans.borrowerId, userId)
+      : opts.role === 'lender'
+        ? eq(loans.lenderId, userId)
+        : or(eq(loans.borrowerId, userId), eq(loans.lenderId, userId)),
   ];
   if (opts.cursor) {
     const [at, id] = opts.cursor.split('|');
@@ -222,12 +234,7 @@ export async function sweepCandidates(db: Db, now: Date, pendingCutoff: Date, li
   const rows = await db
     .select({ id: loans.id })
     .from(loans)
-    .where(
-      or(
-        and(eq(loans.status, 'active'), lt(loans.dueAt, now)),
-        and(eq(loans.status, 'pending'), lt(loans.createdAt, pendingCutoff)),
-      ),
-    )
+    .where(or(and(eq(loans.status, 'active'), lt(loans.dueAt, now)), and(eq(loans.status, 'pending'), lt(loans.createdAt, pendingCutoff))))
     .limit(limit);
   return rows.map((r) => r.id);
 }

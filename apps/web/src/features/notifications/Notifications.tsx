@@ -1,5 +1,17 @@
 import type { NotificationDto } from '@lendify/api/dto';
-import { AlertTriangle, BadgeCheck, Bell, CheckCheck, CheckCircle2, FileSignature, Gavel, HandCoins, MessageSquare, ReceiptText, XCircle } from 'lucide-react';
+import {
+  AlertTriangle,
+  BadgeCheck,
+  Bell,
+  CheckCheck,
+  CheckCircle2,
+  FileSignature,
+  Gavel,
+  HandCoins,
+  MessageSquare,
+  ReceiptText,
+  XCircle,
+} from 'lucide-react';
 import type { ComponentType } from 'react';
 import { useNavigate } from 'react-router';
 import { useAction, useNotifications } from '../../api/hooks';
@@ -57,7 +69,13 @@ export function Notifications() {
         description={unread ? `${unread} unread` : undefined}
         action={
           unread > 0 && (
-            <Button size="sm" variant="secondary" onClick={() => markAll.mutate(undefined)} loading={markAll.isPending} icon={<CheckCheck className="size-4" />}>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => markAll.mutate(undefined)}
+              loading={markAll.isPending}
+              icon={<CheckCheck className="size-4" />}
+            >
               Mark all read
             </Button>
           )
@@ -73,14 +91,24 @@ export function Notifications() {
               <Skeleton className="h-14" />
             </div>
           ) : items.length === 0 ? (
-            <EmptyState icon={<Bell className="size-5" />} title="No notifications yet" body="You will hear about requests, signatures and payments here." />
+            <EmptyState
+              icon={<Bell className="size-5" />}
+              title="No notifications yet"
+              body="You will hear about requests, signatures and payments here."
+            />
           ) : (
             <ul className="divide-y divide-line">
               {items.map((n) => {
                 const look = LOOK[n.kind] ?? FALLBACK;
                 return (
                   <li key={n.id}>
-                    <button onClick={() => open(n)} className={cx('flex w-full gap-3 px-5 py-4 text-left transition-colors hover:bg-surface-muted/60', !n.read && 'bg-accent-soft/40')}>
+                    <button
+                      onClick={() => open(n)}
+                      className={cx(
+                        'flex w-full gap-3 px-5 py-4 text-left transition-colors hover:bg-surface-muted/60',
+                        !n.read && 'bg-accent-soft/40',
+                      )}
+                    >
                       <look.icon className={cx('mt-0.5 size-5 shrink-0', toneText[look.tone])} />
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center gap-2">

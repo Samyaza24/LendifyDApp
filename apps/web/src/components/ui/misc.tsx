@@ -61,8 +61,18 @@ export function Stat({ label, value, hint, tone }: { label: string; value: React
 
 export function Progress({ value, label, tone = 'bg-accent' }: { value: number; label: string; tone?: string }) {
   return (
-    <div role="progressbar" aria-label={label} aria-valuenow={Math.round(value)} aria-valuemin={0} aria-valuemax={100} className="h-2 overflow-hidden rounded-full bg-surface-muted">
-      <div className={cx('h-full rounded-full transition-[width] duration-500', tone)} style={{ width: `${Math.max(0, Math.min(100, value))}%` }} />
+    <div
+      role="progressbar"
+      aria-label={label}
+      aria-valuenow={Math.round(value)}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      className="h-2 overflow-hidden rounded-full bg-surface-muted"
+    >
+      <div
+        className={cx('h-full rounded-full transition-[width] duration-500', tone)}
+        style={{ width: `${Math.max(0, Math.min(100, value))}%` }}
+      />
     </div>
   );
 }
@@ -77,7 +87,10 @@ export function CopyButton({ text, label = 'Copy', className }: { text: string; 
         setCopied(true);
         setTimeout(() => setCopied(false), 1500);
       }}
-      className={cx('inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-muted hover:bg-surface-muted hover:text-fg', className)}
+      className={cx(
+        'inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-muted hover:bg-surface-muted hover:text-fg',
+        className,
+      )}
       aria-label={copied ? 'Copied' : label}
     >
       {copied ? <Check className="size-3.5 text-ok" /> : <Copy className="size-3.5" />}
@@ -88,7 +101,13 @@ export function CopyButton({ text, label = 'Copy', className }: { text: string; 
 
 export function Avatar({ name, className }: { name: string; className?: string }) {
   return (
-    <span className={cx('inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-accent-soft text-sm font-semibold text-accent', className)} aria-hidden>
+    <span
+      className={cx(
+        'inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-accent-soft text-sm font-semibold text-accent',
+        className,
+      )}
+      aria-hidden
+    >
       {initials(name)}
     </span>
   );

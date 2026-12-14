@@ -35,7 +35,15 @@ export const loanStatusEnum = pgEnum('loan_status', [
   'declined',
   'expired',
 ]);
-export const collateralKindEnum = pgEnum('collateral_kind', ['property', 'vehicle', 'jewelry', 'electronics', 'business_asset', 'crypto', 'other']);
+export const collateralKindEnum = pgEnum('collateral_kind', [
+  'property',
+  'vehicle',
+  'jewelry',
+  'electronics',
+  'business_asset',
+  'crypto',
+  'other',
+]);
 export const collateralStateEnum = pgEnum('collateral_state', ['pledged', 'held', 'returned', 'claimed']);
 export const repaymentStatusEnum = pgEnum('repayment_status', ['pending', 'confirmed', 'rejected', 'questioned']);
 export const contestOutcomeEnum = pgEnum('contest_outcome', ['borrower', 'lender']);
@@ -137,8 +145,12 @@ export const loans = pgTable(
     index('loans_borrower_idx').on(t.borrowerId, t.createdAt),
     index('loans_lender_idx').on(t.lenderId, t.createdAt),
     // The daily sweep reads only these
-    index('loans_due_idx').on(t.dueAt).where(sql`${t.status} = 'active'`),
-    index('loans_pending_idx').on(t.createdAt).where(sql`${t.status} = 'pending'`),
+    index('loans_due_idx')
+      .on(t.dueAt)
+      .where(sql`${t.status} = 'active'`),
+    index('loans_pending_idx')
+      .on(t.createdAt)
+      .where(sql`${t.status} = 'pending'`),
   ],
 );
 

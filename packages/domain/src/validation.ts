@@ -28,7 +28,11 @@ export const loanRequestSchema = z.object({
     .object({
       kind: z.enum(COLLATERAL_KINDS),
       description: text('Collateral description', 200).min(1, 'Describe the collateral'),
-      value: z.number().int().positive('Enter the collateral value').max(MAX_LOAN * 10),
+      value: z
+        .number()
+        .int()
+        .positive('Enter the collateral value')
+        .max(MAX_LOAN * 10),
     })
     .nullable()
     .default(null),
@@ -53,11 +57,7 @@ export const HANDLE_PATTERN = /^[a-z0-9](?:[a-z0-9_]{1,28}[a-z0-9])?$/;
 
 export const profileSchema = z.object({
   displayName: text('Display name', 100).min(1, 'Enter the name people know you by'),
-  handle: z
-    .string()
-    .trim()
-    .toLowerCase()
-    .regex(HANDLE_PATTERN, 'Use 3 to 30 lowercase letters, numbers or underscores'),
+  handle: z.string().trim().toLowerCase().regex(HANDLE_PATTERN, 'Use 3 to 30 lowercase letters, numbers or underscores'),
   legalName: optionalText('Legal name', 100),
   employment: optionalText('Employment', 100),
   monthlyIncome: z.number().int().min(0).max(100_000_000_00).optional(),
@@ -67,7 +67,13 @@ export type ProfileBody = z.infer<typeof profileSchema>;
 
 /** Philippine mobile numbers in +63 form, or an email address */
 export const contactSchema = z.union([
-  z.object({ channel: z.literal('sms'), destination: z.string().trim().regex(/^\+639\d{9}$/, 'Use a mobile number like +639171234567') }),
+  z.object({
+    channel: z.literal('sms'),
+    destination: z
+      .string()
+      .trim()
+      .regex(/^\+639\d{9}$/, 'Use a mobile number like +639171234567'),
+  }),
   z.object({ channel: z.literal('email'), destination: z.email('Enter a valid email address').trim().toLowerCase() }),
 ]);
 export type ContactBody = z.infer<typeof contactSchema>;

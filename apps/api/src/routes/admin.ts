@@ -22,13 +22,27 @@ export const adminRoutes =
   (deps: Deps): FastifyPluginAsyncZod =>
   async (app) => {
     const people = async (ids: string[]) => {
-      const rows = ids.length ? await deps.db.select().from(users).where(inArray(users.id, [...new Set(ids)])) : [];
+      const rows = ids.length
+        ? await deps.db
+            .select()
+            .from(users)
+            .where(inArray(users.id, [...new Set(ids)]))
+        : [];
       return new Map(rows.map((u) => [u.id, toPerson(u)]));
     };
 
     app.get(
       '/admin/users',
-      { schema: { tags: ['admin'], querystring: z.object({ q: z.string().trim().max(100).optional(), cursor: z.string().optional(), limit: z.coerce.number().int().min(1).max(100).default(50) }) } },
+      {
+        schema: {
+          tags: ['admin'],
+          querystring: z.object({
+            q: z.string().trim().max(100).optional(),
+            cursor: z.string().optional(),
+            limit: z.coerce.number().int().min(1).max(100).default(50),
+          }),
+        },
+      },
       async (req): Promise<Page<AdminUserDto>> => {
         requireRole(req, 'support');
         const { q, cursor, limit } = req.query;
@@ -38,7 +52,9 @@ export const adminRoutes =
           .from(users)
           .where(
             and(
-              q ? or(ilike(users.displayName, `%${q}%`), ilike(users.legalName, `%${q}%`), ilike(users.handle, `%${q.replace(/^@/, '')}%`)) : undefined,
+              q
+                ? or(ilike(users.displayName, `%${q}%`), ilike(users.legalName, `%${q}%`), ilike(users.handle, `%${q.replace(/^@/, '')}%`))
+                : undefined,
               cursor ? lt(users.createdAt, new Date(Number(cursor))) : undefined,
             ),
           )
@@ -62,20 +78,28 @@ export const adminRoutes =
       },
     );
 
-    app.get('/admin/users/:id/verifications', { schema: { tags: ['admin'], params: idParams } }, async (req): Promise<VerificationDto[]> => {
-      requireRole(req, 'support');
-      const rows = await deps.db.select().from(verifications).where(eq(verifications.userId, req.params.id)).orderBy(desc(verifications.verifiedAt));
-      const by = await people(rows.map((r) => r.verifiedBy));
-      return rows.map((r) => ({
-        id: r.id,
-        method: r.method,
-        evidenceNote: r.evidenceNote,
-        verifiedBy: by.get(r.verifiedBy) ?? { id: r.verifiedBy, handle: null, displayName: 'Unknown' },
-        verifiedAt: r.verifiedAt.getTime(),
-        expiresAt: r.expiresAt.getTime(),
-        revokedAt: r.revokedAt?.getTime() ?? null,
-      }));
-    });
+    app.get(
+      '/admin/users/:id/verifications',
+      { schema: { tags: ['admin'], params: idParams } },
+      async (req): Promise<VerificationDto[]> => {
+        requireRole(req, 'support');
+        const rows = await deps.db
+          .select()
+          .from(verifications)
+          .where(eq(verifications.userId, req.params.id))
+          .orderBy(desc(verifications.verifiedAt));
+        const by = await people(rows.map((r) => r.verifiedBy));
+        return rows.map((r) => ({
+          id: r.id,
+          method: r.method,
+          evidenceNote: r.evidenceNote,
+          verifiedBy: by.get(r.verifiedBy) ?? { id: r.verifiedBy, handle: null, displayName: 'Unknown' },
+          verifiedAt: r.verifiedAt.getTime(),
+          expiresAt: r.expiresAt.getTime(),
+          revokedAt: r.revokedAt?.getTime() ?? null,
+        }));
+      },
+    );
 
     app.post(
       '/admin/users/:id/verify',
@@ -93,14 +117,37 @@ export const adminRoutes =
       async (req) => {
         const staff = requireRole(req, 'support');
         const now = deps.clock();
-        const [target] = await deps.db.select().from(users).where(and(eq(users.id, req.params.id), isNull(users.deletedAt))).limit(1);
+        const [target] = await deps.db
+          .select()
+          .from(users)
+          .where(and(eq(users.id, req.params.id), isNull(users.deletedAt)))
+          .limit(1);
         if (!target) throw notFound('That person was not found');
         if (target.id === staff.id) throw invalid('Ask another staff member to verify you');
         const expiresAt = new Date(now + req.body.validMonths * MONTH);
         await deps.db.transaction(async (tx) => {
-          await tx.insert(verifications).values({ userId: target.id, verifiedBy: staff.id, method: req.body.method, evidenceNote: req.body.evidenceNote, verifiedAt: new Date(now), expiresAt });
+          await tx.insert(verifications).values({
+            userId: target.id,
+            verifiedBy: staff.id,
+            method: req.body.method,
+            evidenceNote: req.body.evidenceNote,
+            verifiedAt: new Date(now),
+            expiresAt,
+          });
           await tx.update(users).set({ verifiedUntil: expiresAt }).where(eq(users.id, target.id));
-          await writeAudit(tx, [{ actorId: staff.id, action: 'user.verified', entityType: 'user', entityId: target.id, data: { method: req.body.method, expiresAt: expiresAt.toISOString() } }], new Date(now));
+          await writeAudit(
+            tx,
+            [
+              {
+                actorId: staff.id,
+                action: 'user.verified',
+                entityType: 'user',
+                entityId: target.id,
+                data: { method: req.body.method, expiresAt: expiresAt.toISOString() },
+              },
+            ],
+            new Date(now),
+          );
           await tx.insert(notifications).values({
             userId: target.id,
             kind: 'verified',
@@ -113,33 +160,69 @@ export const adminRoutes =
       },
     );
 
-    app.post('/admin/users/:id/revoke', { schema: { tags: ['admin'], params: idParams, body: z.object({ reason: z.string().trim().min(3).max(1000) }) } }, async (req) => {
-      const staff = requireRole(req, 'support');
-      const now = new Date(deps.clock());
-      await deps.db.transaction(async (tx) => {
-        await tx
-          .update(verifications)
-          .set({ revokedAt: now, revokedBy: staff.id })
-          .where(and(eq(verifications.userId, req.params.id), isNull(verifications.revokedAt)));
-        await tx.update(users).set({ verifiedUntil: null }).where(eq(users.id, req.params.id));
-        await writeAudit(tx, [{ actorId: staff.id, action: 'user.verification_revoked', entityType: 'user', entityId: req.params.id, data: { reason: req.body.reason } }], now);
-      });
-      return { ok: true };
-    });
+    app.post(
+      '/admin/users/:id/revoke',
+      { schema: { tags: ['admin'], params: idParams, body: z.object({ reason: z.string().trim().min(3).max(1000) }) } },
+      async (req) => {
+        const staff = requireRole(req, 'support');
+        const now = new Date(deps.clock());
+        await deps.db.transaction(async (tx) => {
+          await tx
+            .update(verifications)
+            .set({ revokedAt: now, revokedBy: staff.id })
+            .where(and(eq(verifications.userId, req.params.id), isNull(verifications.revokedAt)));
+          await tx.update(users).set({ verifiedUntil: null }).where(eq(users.id, req.params.id));
+          await writeAudit(
+            tx,
+            [
+              {
+                actorId: staff.id,
+                action: 'user.verification_revoked',
+                entityType: 'user',
+                entityId: req.params.id,
+                data: { reason: req.body.reason },
+              },
+            ],
+            now,
+          );
+        });
+        return { ok: true };
+      },
+    );
 
-    app.put('/admin/users/:id/role', { schema: { tags: ['admin'], params: idParams, body: z.object({ role: z.enum(['user', 'support', 'admin']) }) } }, async (req) => {
-      const admin = requireRole(req, 'admin');
-      if (req.params.id === admin.id && req.body.role !== 'admin') {
-        const [{ n } = { n: 0 }] = await deps.db.select({ n: count() }).from(users).where(eq(users.role, 'admin'));
-        if (n <= 1) throw conflict('You are the last administrator. Make someone else an administrator first.');
-      }
-      await deps.db.transaction(async (tx) => {
-        const updated = await tx.update(users).set({ role: req.body.role }).where(eq(users.id, req.params.id)).returning({ id: users.id });
-        if (!updated.length) throw notFound('That person was not found');
-        await writeAudit(tx, [{ actorId: admin.id, action: 'user.role_changed', entityType: 'user', entityId: req.params.id, data: { role: req.body.role } }], new Date(deps.clock()));
-      });
-      return { ok: true };
-    });
+    app.put(
+      '/admin/users/:id/role',
+      { schema: { tags: ['admin'], params: idParams, body: z.object({ role: z.enum(['user', 'support', 'admin']) }) } },
+      async (req) => {
+        const admin = requireRole(req, 'admin');
+        if (req.params.id === admin.id && req.body.role !== 'admin') {
+          const [{ n } = { n: 0 }] = await deps.db.select({ n: count() }).from(users).where(eq(users.role, 'admin'));
+          if (n <= 1) throw conflict('You are the last administrator. Make someone else an administrator first.');
+        }
+        await deps.db.transaction(async (tx) => {
+          const updated = await tx
+            .update(users)
+            .set({ role: req.body.role })
+            .where(eq(users.id, req.params.id))
+            .returning({ id: users.id });
+          if (!updated.length) throw notFound('That person was not found');
+          await writeAudit(
+            tx,
+            [
+              {
+                actorId: admin.id,
+                action: 'user.role_changed',
+                entityType: 'user',
+                entityId: req.params.id,
+                data: { role: req.body.role },
+              },
+            ],
+            new Date(deps.clock()),
+          );
+        });
+        return { ok: true };
+      },
+    );
 
     // ---------- contests ----------
 
@@ -173,7 +256,10 @@ export const adminRoutes =
         schema: {
           tags: ['admin'],
           params: z.object({ id: z.uuid(), index: z.coerce.number().int().min(0).max(99) }),
-          body: z.object({ outcome: z.enum(['borrower', 'lender']), note: z.string().trim().min(3, 'Record why you decided this way').max(2000) }),
+          body: z.object({
+            outcome: z.enum(['borrower', 'lender']),
+            note: z.string().trim().min(3, 'Record why you decided this way').max(2000),
+          }),
         },
       },
       async (req) => {
@@ -190,7 +276,10 @@ export const adminRoutes =
               kind: 'contest_resolved',
               loanId: after.id,
               title: 'Contested payment decided',
-              body: outcome === 'borrower' ? `An administrator counted the ${formatPeso(after.repayments[req.params.index]!.amount)} payment as paid. ${note}` : `An administrator upheld the lender's rejection. ${note}`,
+              body:
+                outcome === 'borrower'
+                  ? `An administrator counted the ${formatPeso(after.repayments[req.params.index]!.amount)} payment as paid. ${note}`
+                  : `An administrator upheld the lender's rejection. ${note}`,
               channels: ['email' as const],
             });
             const notices: Notice[] = [verdict(after.borrowerId), verdict(after.lenderId)];
@@ -207,7 +296,16 @@ export const adminRoutes =
 
     app.get(
       '/admin/audit',
-      { schema: { tags: ['admin'], querystring: z.object({ entityId: z.string().max(80).optional(), cursor: z.coerce.number().int().optional(), limit: z.coerce.number().int().min(1).max(200).default(100) }) } },
+      {
+        schema: {
+          tags: ['admin'],
+          querystring: z.object({
+            entityId: z.string().max(80).optional(),
+            cursor: z.coerce.number().int().optional(),
+            limit: z.coerce.number().int().min(1).max(200).default(100),
+          }),
+        },
+      },
       async (req): Promise<Page<AuditEntryDto>> => {
         requireRole(req, 'support');
         const { entityId, cursor, limit } = req.query;
@@ -239,8 +337,12 @@ export const adminRoutes =
       return verifyAuditChain(deps.db);
     });
 
-    app.post('/admin/sweep', { schema: { tags: ['admin'], summary: 'Run the overdue/expiry sweep now (it also runs daily)' } }, async (req) => {
-      requireRole(req, 'admin');
-      return runSweep(deps);
-    });
+    app.post(
+      '/admin/sweep',
+      { schema: { tags: ['admin'], summary: 'Run the overdue/expiry sweep now (it also runs daily)' } },
+      async (req) => {
+        requireRole(req, 'admin');
+        return runSweep(deps);
+      },
+    );
   };

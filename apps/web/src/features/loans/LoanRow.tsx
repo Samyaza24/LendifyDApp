@@ -34,7 +34,13 @@ export function LoanRow({ loan }: { loan: LoanSummaryDto }) {
       </div>
       <div className="flex shrink-0 flex-col items-end gap-1">
         <span className="text-sm font-semibold tabular-nums">{peso(isLive(loan) ? loan.amounts.remaining : loan.amount)}</span>
-        {loan.nextAction ? <Badge tone="warn">{NEXT_ACTION[loan.nextAction]}</Badge> : due ? <span className="text-xs text-muted">{due}</span> : <StatusBadge status={loan.status} />}
+        {loan.nextAction ? (
+          <Badge tone="warn">{NEXT_ACTION[loan.nextAction]}</Badge>
+        ) : due ? (
+          <span className="text-xs text-muted">{due}</span>
+        ) : (
+          <StatusBadge status={loan.status} />
+        )}
       </div>
       <ChevronRight className="size-4 shrink-0 text-muted" aria-hidden />
     </Link>

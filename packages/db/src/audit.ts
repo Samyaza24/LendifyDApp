@@ -32,7 +32,17 @@ function canonical(value: unknown): string {
 
 function hashEntry(prevHash: string, at: Date, e: AuditEntry): string {
   return createHash('sha256')
-    .update(canonical({ prev: prevHash, at: at.toISOString(), actor: e.actorId, action: e.action, type: e.entityType, id: e.entityId, data: e.data }))
+    .update(
+      canonical({
+        prev: prevHash,
+        at: at.toISOString(),
+        actor: e.actorId,
+        action: e.action,
+        type: e.entityType,
+        id: e.entityId,
+        data: e.data,
+      }),
+    )
     .digest('hex');
 }
 

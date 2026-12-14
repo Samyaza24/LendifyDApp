@@ -21,7 +21,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "db:generate": "npm run generate --workspace @lendify/db",
-    "db:migrate": "npm run migrate --workspace @lendify/db"
+    "db:migrate": "npm run migrate --workspace @lendify/db",
+    "create-admin": "npm run create-admin --workspace @lendify/api --"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

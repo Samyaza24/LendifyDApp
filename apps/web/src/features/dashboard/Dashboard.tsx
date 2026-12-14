@@ -45,7 +45,10 @@ export function Dashboard() {
       </div>
 
       <Card>
-        <CardHeader title="Needs your attention" description={todo.length ? `${todo.length} loan${todo.length > 1 ? 's' : ''} waiting on you` : undefined} />
+        <CardHeader
+          title="Needs your attention"
+          description={todo.length ? `${todo.length} loan${todo.length > 1 ? 's' : ''} waiting on you` : undefined}
+        />
         {loans.isPending ? (
           <div className="space-y-3 p-5">
             <Skeleton className="h-12" />
@@ -58,7 +61,11 @@ export function Dashboard() {
             ))}
           </div>
         ) : (
-          <EmptyState icon={<CheckCircle2 className="size-5" />} title="You're all caught up" body="Requests to review, agreements to sign and payments to confirm will show up here." />
+          <EmptyState
+            icon={<CheckCircle2 className="size-5" />}
+            title="You're all caught up"
+            body="Requests to review, agreements to sign and payments to confirm will show up here."
+          />
         )}
       </Card>
 
@@ -90,7 +97,11 @@ export function Dashboard() {
                       <span className="text-muted"> of {peso(m.limit.max)} available</span>
                     </span>
                   </div>
-                  <Progress value={progress(m.limit.committed, m.limit.max)} label="Borrowing limit used" tone={m.limit.blocked ? 'bg-bad' : 'bg-accent'} />
+                  <Progress
+                    value={progress(m.limit.committed, m.limit.max)}
+                    label="Borrowing limit used"
+                    tone={m.limit.blocked ? 'bg-bad' : 'bg-accent'}
+                  />
                   <div className="flex flex-wrap gap-1.5">
                     {m.limit.blocked ? (
                       <Badge tone="bad">Borrowing blocked after a default</Badge>
@@ -118,7 +129,11 @@ export function Dashboard() {
           />
           <CardBody className="space-y-5">
             <div className="grid grid-cols-2 gap-4">
-              <Stat label="Owed to you" value={peso(outstanding)} hint={`${lending.length} active loan${lending.length === 1 ? '' : 's'}`} />
+              <Stat
+                label="Owed to you"
+                value={peso(outstanding)}
+                hint={`${lending.length} active loan${lending.length === 1 ? '' : 's'}`}
+              />
               <Stat label="Lent in total" value={peso(m?.record.totalLent ?? 0)} />
             </div>
             {m?.handle && <InviteCard handle={m.handle} />}

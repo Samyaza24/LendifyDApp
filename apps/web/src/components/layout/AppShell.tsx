@@ -31,7 +31,12 @@ function useNavItems(): NavItem[] {
 function CountBadge({ n, className }: { n?: number; className?: string }) {
   if (!n) return null;
   return (
-    <span className={cx('inline-flex min-w-5 items-center justify-center rounded-full bg-bad px-1.5 text-[11px] leading-5 font-semibold text-white', className)}>
+    <span
+      className={cx(
+        'inline-flex min-w-5 items-center justify-center rounded-full bg-bad px-1.5 text-[11px] leading-5 font-semibold text-white',
+        className,
+      )}
+    >
       {n > 9 ? '9+' : n}
     </span>
   );
@@ -94,18 +99,28 @@ export function AppShell() {
           </Link>
           <div className="hidden md:block" />
           <div className="flex items-center gap-1">
-            <button onClick={toggle} className="rounded-lg p-2 text-muted hover:bg-surface-muted hover:text-fg" aria-label={dark ? 'Use light theme' : 'Use dark theme'}>
+            <button
+              onClick={toggle}
+              className="rounded-lg p-2 text-muted hover:bg-surface-muted hover:text-fg"
+              aria-label={dark ? 'Use light theme' : 'Use dark theme'}
+            >
               {dark ? <Sun className="size-5" /> : <Moon className="size-5" />}
             </button>
             <NavLink
               to="/notifications"
-              className={({ isActive }) => cx('relative rounded-lg p-2 hover:bg-surface-muted hover:text-fg', isActive ? 'text-accent' : 'text-muted')}
+              className={({ isActive }) =>
+                cx('relative rounded-lg p-2 hover:bg-surface-muted hover:text-fg', isActive ? 'text-accent' : 'text-muted')
+              }
               aria-label={`Notifications${me.unreadNotifications ? `, ${me.unreadNotifications} unread` : ''}`}
             >
               <Bell className="size-5" />
               <CountBadge n={me.unreadNotifications} className="absolute -top-0.5 -right-0.5" />
             </NavLink>
-            <button onClick={() => setConfirmSignOut(true)} className="rounded-lg p-2 text-muted hover:bg-surface-muted hover:text-fg md:hidden" aria-label="Sign out">
+            <button
+              onClick={() => setConfirmSignOut(true)}
+              className="rounded-lg p-2 text-muted hover:bg-surface-muted hover:text-fg md:hidden"
+              aria-label="Sign out"
+            >
               <LogOut className="size-5" />
             </button>
           </div>
@@ -117,13 +132,19 @@ export function AppShell() {
       </div>
 
       {/* Bottom nav (mobile) */}
-      <nav className="fixed inset-x-0 bottom-0 z-30 grid border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden" style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }} aria-label="Main">
+      <nav
+        className="fixed inset-x-0 bottom-0 z-30 grid border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
+        style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }}
+        aria-label="Main"
+      >
         {items.map((item) => (
           <NavLink
             key={item.to}
             to={item.to}
             end={item.end}
-            className={({ isActive }) => cx('relative flex flex-col items-center gap-0.5 py-2 text-[11px] font-medium', isActive ? 'text-accent' : 'text-muted')}
+            className={({ isActive }) =>
+              cx('relative flex flex-col items-center gap-0.5 py-2 text-[11px] font-medium', isActive ? 'text-accent' : 'text-muted')
+            }
           >
             <item.icon className="size-5" />
             {item.label}

@@ -33,7 +33,11 @@ export function InviteCard({ handle }: { handle: string }) {
       <p className="text-xs text-muted">Share it with someone who wants to borrow from you. It opens a request addressed to you.</p>
       <Dialog open={open} onClose={() => setOpen(false)} title="Scan to request a loan from you">
         <div className="flex flex-col items-center gap-3">
-          {qr ? <img src={qr} alt={`QR code for ${link}`} width={280} height={280} className="rounded-lg" /> : <div className="size-[280px] animate-pulse rounded-lg bg-surface-muted" />}
+          {qr ? (
+            <img src={qr} alt={`QR code for ${link}`} width={280} height={280} className="rounded-lg" />
+          ) : (
+            <div className="size-[280px] animate-pulse rounded-lg bg-surface-muted" />
+          )}
           <p className="text-center text-sm text-muted">@{handle}</p>
         </div>
       </Dialog>

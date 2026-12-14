@@ -40,7 +40,10 @@ export function Admin() {
             role="tab"
             aria-selected={tab === t.id}
             onClick={() => setParams(t.id === 'people' ? {} : { tab: t.id }, { replace: true })}
-            className={cx('flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium', tab === t.id ? 'bg-accent-soft text-accent' : 'text-muted hover:text-fg')}
+            className={cx(
+              'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium',
+              tab === t.id ? 'bg-accent-soft text-accent' : 'text-muted hover:text-fg',
+            )}
           >
             {t.label}
             {t.id === 'contests' && !!contests.data?.length && <Badge tone="warn">{contests.data.length}</Badge>}
@@ -62,7 +65,9 @@ function People({ isAdmin, myId }: { isAdmin: boolean; myId: string }) {
   const [verifying, setVerifying] = useState<AdminUserDto | null>(null);
   const [revoking, setRevoking] = useState<AdminUserDto | null>(null);
   const [history, setHistory] = useState<AdminUserDto | null>(null);
-  const setRole = useAction(({ id, role }: { id: string; role: Role }) => api.put(`/admin/users/${id}/role`, { role }), { success: 'Role updated.' });
+  const setRole = useAction(({ id, role }: { id: string; role: Role }) => api.put(`/admin/users/${id}/role`, { role }), {
+    success: 'Role updated.',
+  });
   const revoke = useAction(({ id, reason }: { id: string; reason: string }) => api.post(`/admin/users/${id}/revoke`, { reason }), {
     success: 'Verification removed.',
     onSuccess: () => setRevoking(null),
@@ -74,7 +79,13 @@ function People({ isAdmin, myId }: { isAdmin: boolean; myId: string }) {
       <CardBody className="pb-0">
         <div className="relative">
           <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" />
-          <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by name or @handle" className="pl-9" aria-label="Search people" />
+          <Input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search by name or @handle"
+            className="pl-9"
+            aria-label="Search people"
+          />
         </div>
       </CardBody>
       {users.error ? (
@@ -119,7 +130,12 @@ function People({ isAdmin, myId }: { isAdmin: boolean; myId: string }) {
                 </Button>
               )}
               {isAdmin && !u.deleted && (
-                <Select aria-label={`Role for ${u.displayName}`} className="h-8 w-28 text-xs" value={u.role} onChange={(e) => setRole.mutate({ id: u.id, role: e.target.value as Role })}>
+                <Select
+                  aria-label={`Role for ${u.displayName}`}
+                  className="h-8 w-28 text-xs"
+                  value={u.role}
+                  onChange={(e) => setRole.mutate({ id: u.id, role: e.target.value as Role })}
+                >
                   <option value="user">User</option>
                   <option value="support">Support</option>
                   <option value="admin">Admin</option>
@@ -150,13 +166,16 @@ function VerifyDialog({ user, onClose }: { user: AdminUserDto | null; onClose: (
   const [method, setMethod] = useState('Government ID checked in person');
   const [evidence, setEvidence] = useState('');
   const [months, setMonths] = useState('12');
-  const verify = useAction(() => api.post(`/admin/users/${user!.id}/verify`, { method, evidenceNote: evidence.trim(), validMonths: Number(months) }), {
-    success: 'Verified. They have been notified.',
-    onSuccess: () => {
-      setEvidence('');
-      onClose();
+  const verify = useAction(
+    () => api.post(`/admin/users/${user!.id}/verify`, { method, evidenceNote: evidence.trim(), validMonths: Number(months) }),
+    {
+      success: 'Verified. They have been notified.',
+      onSuccess: () => {
+        setEvidence('');
+        onClose();
+      },
     },
-  });
+  );
   return (
     <Dialog open={user !== null} onClose={onClose} title={`Verify ${user?.legalName ?? user?.displayName ?? ''}`}>
       <form
@@ -166,7 +185,9 @@ function VerifyDialog({ user, onClose }: { user: AdminUserDto | null; onClose: (
           verify.mutate(undefined);
         }}
       >
-        <p className="text-sm text-muted">Only verify after seeing a valid government ID that matches this person. Your name is recorded with the verification.</p>
+        <p className="text-sm text-muted">
+          Only verify after seeing a valid government ID that matches this person. Your name is recorded with the verification.
+        </p>
         <Field label="How you checked">
           {(p) => (
             <Select {...p} value={method} onChange={(e) => setMethod(e.target.value)}>
@@ -177,7 +198,16 @@ function VerifyDialog({ user, onClose }: { user: AdminUserDto | null; onClose: (
           )}
         </Field>
         <Field label="What you saw" hint="ID type and its last 4 digits. Never the full number.">
-          {(p) => <Textarea {...p} value={evidence} onChange={(e) => setEvidence(e.target.value)} maxLength={1000} placeholder="UMID ending 1234, photo matches" required />}
+          {(p) => (
+            <Textarea
+              {...p}
+              value={evidence}
+              onChange={(e) => setEvidence(e.target.value)}
+              maxLength={1000}
+              placeholder="UMID ending 1234, photo matches"
+              required
+            />
+          )}
         </Field>
         <Field label="Valid for">
           {(p) => (
@@ -233,18 +263,24 @@ function Contests({ items, error, loading }: { items?: ContestDto[]; error: unkn
   const [deciding, setDeciding] = useState<ContestDto | null>(null);
   const [outcome, setOutcome] = useState<'borrower' | 'lender'>('borrower');
   const [note, setNote] = useState('');
-  const resolve = useAction(() => api.post(`/admin/loans/${deciding!.loanId}/repayments/${deciding!.index}/resolve`, { outcome, note: note.trim() }), {
-    success: 'Decision recorded. Both people have been told.',
-    onSuccess: () => {
-      setDeciding(null);
-      setNote('');
+  const resolve = useAction(
+    () => api.post(`/admin/loans/${deciding!.loanId}/repayments/${deciding!.index}/resolve`, { outcome, note: note.trim() }),
+    {
+      success: 'Decision recorded. Both people have been told.',
+      onSuccess: () => {
+        setDeciding(null);
+        setNote('');
+      },
     },
-  });
+  );
 
   if (error) return <ErrorState error={error} />;
   return (
     <Card>
-      <CardHeader title="Contested payments" description="A borrower says they paid; the lender rejected it. Read both sides on the loan page, then decide." />
+      <CardHeader
+        title="Contested payments"
+        description="A borrower says they paid; the lender rejected it. Read both sides on the loan page, then decide."
+      />
       {loading ? (
         <div className="p-5">
           <Skeleton className="h-20" />
@@ -292,16 +328,37 @@ function Contests({ items, error, loading }: { items?: ContestDto[]; error: unkn
           <fieldset className="space-y-2 text-sm">
             <legend className="mb-1 font-medium">Outcome</legend>
             <label className="flex items-center gap-2">
-              <input type="radio" name="outcome" checked={outcome === 'borrower'} onChange={() => setOutcome('borrower')} className="accent-[var(--accent)]" />
+              <input
+                type="radio"
+                name="outcome"
+                checked={outcome === 'borrower'}
+                onChange={() => setOutcome('borrower')}
+                className="accent-[var(--accent)]"
+              />
               The payment was made: count it as confirmed
             </label>
             <label className="flex items-center gap-2">
-              <input type="radio" name="outcome" checked={outcome === 'lender'} onChange={() => setOutcome('lender')} className="accent-[var(--accent)]" />
+              <input
+                type="radio"
+                name="outcome"
+                checked={outcome === 'lender'}
+                onChange={() => setOutcome('lender')}
+                className="accent-[var(--accent)]"
+              />
               Not proven: keep the rejection
             </label>
           </fieldset>
           <Field label="Reason (both people see it)">
-            {(p) => <Textarea {...p} value={note} onChange={(e) => setNote(e.target.value)} maxLength={2000} placeholder="e.g. Bank statement shows the transfer on Jan 5" required />}
+            {(p) => (
+              <Textarea
+                {...p}
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                maxLength={2000}
+                placeholder="e.g. Bank statement shows the transfer on Jan 5"
+                required
+              />
+            )}
           </Field>
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={() => setDeciding(null)}>
@@ -323,7 +380,8 @@ function Audit({ isAdmin }: { isAdmin: boolean }) {
   const [entity, setEntity] = useState('');
   const audit = useAudit(true, entity.trim());
   const check = useAction(() => api.get<{ ok: boolean; checked: number; brokenAt: number | null }>('/admin/audit/verify'), {
-    success: (r) => (r.ok ? `Audit log intact: ${r.checked} entries verified.` : `Audit log broken at entry ${r.brokenAt}. Investigate immediately.`),
+    success: (r) =>
+      r.ok ? `Audit log intact: ${r.checked} entries verified.` : `Audit log broken at entry ${r.brokenAt}. Investigate immediately.`,
   });
   const sweep = useAction(() => api.post<{ expired: number; overdue: number }>('/admin/sweep'), {
     success: (r) => `Sweep done: ${r.expired} expired, ${r.overdue} moved to overdue.`,
@@ -348,7 +406,13 @@ function Audit({ isAdmin }: { isAdmin: boolean }) {
         }
       />
       <CardBody className="pb-0">
-        <Input value={entity} onChange={(e) => setEntity(e.target.value)} placeholder="Filter by loan or user ID" aria-label="Filter by loan or user ID" className="font-mono" />
+        <Input
+          value={entity}
+          onChange={(e) => setEntity(e.target.value)}
+          placeholder="Filter by loan or user ID"
+          aria-label="Filter by loan or user ID"
+          className="font-mono"
+        />
       </CardBody>
       {audit.isPending ? (
         <div className="p-5">

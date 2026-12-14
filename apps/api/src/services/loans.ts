@@ -107,7 +107,13 @@ export function toLoanDto(l: Loan): LoanDto {
       responseNote: r.responseNote,
       respondedAt: r.respondedAt,
       contest: r.contest
-        ? { reason: r.contest.reason, openedAt: r.contest.openedAt, resolvedAt: r.contest.resolvedAt, outcome: r.contest.outcome, resolutionNote: r.contest.resolutionNote }
+        ? {
+            reason: r.contest.reason,
+            openedAt: r.contest.openedAt,
+            resolvedAt: r.contest.resolvedAt,
+            outcome: r.contest.outcome,
+            resolutionNote: r.contest.resolutionNote,
+          }
         : null,
     })),
     events: l.events,

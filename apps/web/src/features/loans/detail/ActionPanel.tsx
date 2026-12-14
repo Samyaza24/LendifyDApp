@@ -65,7 +65,11 @@ export function ActionPanel({ detail }: { detail: LoanDetailDto }) {
   let panel: ReactNode = null;
   if (loan.status === 'pending' && isLender) {
     panel = (
-      <Panel tone="accent" icon={<Info className="size-5 text-accent" />} title={`${detail.borrower.displayName} is asking you for ${peso(loan.amount)}`}>
+      <Panel
+        tone="accent"
+        icon={<Info className="size-5 text-accent" />}
+        title={`${detail.borrower.displayName} is asking you for ${peso(loan.amount)}`}
+      >
         <p>Check their record below. If you accept, the {loan.durationDays}-day term starts today and you both sign the agreement next.</p>
         <div className="flex flex-wrap gap-2">
           <Button onClick={() => setDialog('accept')} icon={<Check className="size-4" />}>
@@ -88,7 +92,11 @@ export function ActionPanel({ detail }: { detail: LoanDetailDto }) {
     );
   } else if (loan.status === 'funded' && (isBorrower || isLender)) {
     panel = (
-      <Panel tone="warn" icon={<FileSignature className="size-5 text-warn" />} title={mySignature ? 'Waiting for the other signature' : 'Review and sign the agreement'}>
+      <Panel
+        tone="warn"
+        icon={<FileSignature className="size-5 text-warn" />}
+        title={mySignature ? 'Waiting for the other signature' : 'Review and sign the agreement'}
+      >
         <div className="rounded-lg border border-line bg-surface p-4">
           <p className="font-medium text-fg">
             {name(detail.borrower)} borrows {peso(loan.amount)} from {name(detail.lender)}.
@@ -103,7 +111,8 @@ export function ActionPanel({ detail }: { detail: LoanDetailDto }) {
             <li>Late payments add the loan rate + 5% a year, per full day overdue</li>
             {loan.collateral && (
               <li>
-                Collateral: {COLLATERAL_KIND[loan.collateral.kind]}, {loan.collateral.description} ({peso(loan.collateral.value)}), claimable 7 days after the due date
+                Collateral: {COLLATERAL_KIND[loan.collateral.kind]}, {loan.collateral.description} ({peso(loan.collateral.value)}),
+                claimable 7 days after the due date
               </li>
             )}
           </ul>
@@ -121,11 +130,21 @@ export function ActionPanel({ detail }: { detail: LoanDetailDto }) {
         {!mySignature && (
           <>
             <label className="flex items-start gap-2">
-              <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} className="mt-0.5 size-4 accent-[var(--accent)]" />
+              <input
+                type="checkbox"
+                checked={agreed}
+                onChange={(e) => setAgreed(e.target.checked)}
+                className="mt-0.5 size-4 accent-[var(--accent)]"
+              />
               <span>I have read these terms and agree to them.</span>
             </label>
             <div className="flex flex-wrap gap-2">
-              <Button onClick={() => sign.mutate(undefined)} disabled={!agreed} loading={sign.isPending} icon={<FileSignature className="size-4" />}>
+              <Button
+                onClick={() => sign.mutate(undefined)}
+                disabled={!agreed}
+                loading={sign.isPending}
+                icon={<FileSignature className="size-4" />}
+              >
                 Sign agreement
               </Button>
               <Button variant="ghost" onClick={() => setDialog(isBorrower ? 'cancel' : 'decline')}>
@@ -147,7 +166,8 @@ export function ActionPanel({ detail }: { detail: LoanDetailDto }) {
         title="Accept this request?"
         body={
           <p>
-            The term starts now, so {peso(amounts.principal + amounts.interest)} will be due on {formatDate(dueIfAccepted)}. Send the money to the borrower outside the app once you have both signed.
+            The term starts now, so {peso(amounts.principal + amounts.interest)} will be due on {formatDate(dueIfAccepted)}. Send the money
+            to the borrower outside the app once you have both signed.
           </p>
         }
         confirmLabel="Accept"

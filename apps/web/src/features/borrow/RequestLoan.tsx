@@ -30,7 +30,12 @@ type Form = {
 };
 
 const toInt = (s: string) => (/^\d+$/.test(s.trim()) ? Number(s.trim()) : NaN);
-const cleanHandle = (s: string) => s.trim().replace(/^@/, '').replace(/^.*\/u\//, '').toLowerCase();
+const cleanHandle = (s: string) =>
+  s
+    .trim()
+    .replace(/^@/, '')
+    .replace(/^.*\/u\//, '')
+    .toLowerCase();
 
 function Steps({ step }: { step: number }) {
   const labels = ['Lender', 'Terms', 'Review'];
@@ -152,7 +157,16 @@ export function RequestLoan() {
         <Card>
           <CardBody className="space-y-5 py-6">
             <Field label="Lender" hint="Their @handle, or the invite link they shared with you." error={show(lenderError)}>
-              {(p) => <Input {...p} value={f.lender} onChange={(e) => set('lender', e.target.value)} placeholder="@maria_santos" autoComplete="off" spellCheck={false} />}
+              {(p) => (
+                <Input
+                  {...p}
+                  value={f.lender}
+                  onChange={(e) => set('lender', e.target.value)}
+                  placeholder="@maria_santos"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              )}
             </Field>
             {profile.isFetching && (
               <p className="flex items-center gap-2 text-sm text-muted">
@@ -183,19 +197,36 @@ export function RequestLoan() {
             <CardBody className="space-y-5 py-6">
               {profile.data && <LenderCard p={profile.data} compact onChange={() => setStep(0)} />}
               <Field label="Amount" error={show(errors.amount)} hint={limit && `Up to ${peso(limit.available)} available`}>
-                {(p) => <Input {...p} prefix="₱" inputMode="decimal" value={f.amount} onChange={(e) => set('amount', e.target.value.replace(/[^\d.,]/g, ''))} placeholder="5,000" />}
+                {(p) => (
+                  <Input
+                    {...p}
+                    prefix="₱"
+                    inputMode="decimal"
+                    value={f.amount}
+                    onChange={(e) => set('amount', e.target.value.replace(/[^\d.,]/g, ''))}
+                    placeholder="5,000"
+                  />
+                )}
               </Field>
               <div className="grid grid-cols-2 gap-4">
                 <Field label="Interest per year" error={show(errors.rate)}>
                   {(p) => (
                     <div className="relative">
-                      <Input {...p} inputMode="decimal" value={f.rate} onChange={(e) => set('rate', e.target.value.replace(/[^\d.]/g, ''))} className="pr-8" />
+                      <Input
+                        {...p}
+                        inputMode="decimal"
+                        value={f.rate}
+                        onChange={(e) => set('rate', e.target.value.replace(/[^\d.]/g, ''))}
+                        className="pr-8"
+                      />
                       <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm text-muted">%</span>
                     </div>
                   )}
                 </Field>
                 <Field label="Term in days" error={show(errors.days)}>
-                  {(p) => <Input {...p} inputMode="numeric" value={f.days} onChange={(e) => set('days', e.target.value.replace(/[^\d]/g, ''))} />}
+                  {(p) => (
+                    <Input {...p} inputMode="numeric" value={f.days} onChange={(e) => set('days', e.target.value.replace(/[^\d]/g, ''))} />
+                  )}
                 </Field>
               </div>
               <div className="-mt-3 flex flex-wrap gap-2">
@@ -204,14 +235,25 @@ export function RequestLoan() {
                     key={d}
                     type="button"
                     onClick={() => set('days', String(d))}
-                    className={cx('rounded-full border px-3 py-1 text-xs', f.days === String(d) ? 'border-accent bg-accent-soft text-accent' : 'border-line text-muted hover:text-fg')}
+                    className={cx(
+                      'rounded-full border px-3 py-1 text-xs',
+                      f.days === String(d) ? 'border-accent bg-accent-soft text-accent' : 'border-line text-muted hover:text-fg',
+                    )}
                   >
                     {d} days
                   </button>
                 ))}
               </div>
               <Field label="What is it for?" optional>
-                {(p) => <Textarea {...p} value={f.purpose} onChange={(e) => set('purpose', e.target.value)} maxLength={500} placeholder="e.g. Store inventory for the holidays" />}
+                {(p) => (
+                  <Textarea
+                    {...p}
+                    value={f.purpose}
+                    onChange={(e) => set('purpose', e.target.value)}
+                    maxLength={500}
+                    placeholder="e.g. Store inventory for the holidays"
+                  />
+                )}
               </Field>
               <fieldset className="space-y-4 rounded-lg border border-line p-4">
                 <legend className="px-1 text-sm font-medium">Collateral</legend>
@@ -219,7 +261,12 @@ export function RequestLoan() {
                   <p className="text-xs text-muted">Required until an administrator verifies your identity.</p>
                 ) : (
                   <label className="flex items-center gap-2 text-sm">
-                    <input type="checkbox" checked={f.secured} onChange={(e) => set('secured', e.target.checked)} className="size-4 accent-[var(--accent)]" />
+                    <input
+                      type="checkbox"
+                      checked={f.secured}
+                      onChange={(e) => set('secured', e.target.checked)}
+                      className="size-4 accent-[var(--accent)]"
+                    />
                     Offer collateral
                   </label>
                 )}
@@ -238,13 +285,31 @@ export function RequestLoan() {
                         )}
                       </Field>
                       <Field label="Estimated value" error={show(errors.value)}>
-                        {(p) => <Input {...p} prefix="₱" inputMode="decimal" value={f.value} onChange={(e) => set('value', e.target.value.replace(/[^\d.,]/g, ''))} />}
+                        {(p) => (
+                          <Input
+                            {...p}
+                            prefix="₱"
+                            inputMode="decimal"
+                            value={f.value}
+                            onChange={(e) => set('value', e.target.value.replace(/[^\d.,]/g, ''))}
+                          />
+                        )}
                       </Field>
                     </div>
                     <Field label="Description" error={show(errors.description)}>
-                      {(p) => <Input {...p} value={f.description} onChange={(e) => set('description', e.target.value)} maxLength={200} placeholder="2019 Honda Click 125, OR/CR available" />}
+                      {(p) => (
+                        <Input
+                          {...p}
+                          value={f.description}
+                          onChange={(e) => set('description', e.target.value)}
+                          maxLength={200}
+                          placeholder="2019 Honda Click 125, OR/CR available"
+                        />
+                      )}
                     </Field>
-                    <p className="text-xs text-muted">Lendify records the collateral; it does not hold it. The lender may claim it 7 days after a missed due date.</p>
+                    <p className="text-xs text-muted">
+                      Lendify records the collateral; it does not hold it. The lender may claim it 7 days after a missed due date.
+                    </p>
                   </>
                 )}
               </fieldset>
@@ -286,10 +351,14 @@ export function RequestLoan() {
             <Row label="Interest" value={`${percent(rateBp)} a year · ${peso(interestDue)}`} />
             <Row label="Term" value={`${days} days`} />
             {f.purpose.trim() && <Row label="Purpose" value={f.purpose.trim()} />}
-            <Row label="Collateral" value={secured && collateralValue !== null ? `${COLLATERAL_KIND[f.kind]} · ${peso(collateralValue)}` : 'None'} />
+            <Row
+              label="Collateral"
+              value={secured && collateralValue !== null ? `${COLLATERAL_KIND[f.kind]} · ${peso(collateralValue)}` : 'None'}
+            />
             <Row label="Total to repay" value={peso(amount + interestDue)} strong />
             <p className="pt-3 text-xs text-muted">
-              The term starts when the lender accepts. You will both review and sign the final agreement before the loan is active. You can withdraw the request until then.
+              The term starts when the lender accepts. You will both review and sign the final agreement before the loan is active. You can
+              withdraw the request until then.
             </p>
             <div className="flex justify-between pt-4">
               <Button variant="ghost" onClick={() => setStep(1)}>

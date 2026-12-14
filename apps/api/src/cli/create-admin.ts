@@ -12,7 +12,11 @@ if (!contact) {
 const config = loadConfig();
 const { db, close } = connect(config.DATABASE_URL, { max: 1 });
 const crypto = createFieldCrypto(config.ENCRYPTION_KEY, config.LOOKUP_KEY);
-const [row] = await db.select({ userId: userPrivate.userId }).from(userPrivate).where(eq(userPrivate.contactLookup, crypto.lookup(contact))).limit(1);
+const [row] = await db
+  .select({ userId: userPrivate.userId })
+  .from(userPrivate)
+  .where(eq(userPrivate.contactLookup, crypto.lookup(contact)))
+  .limit(1);
 if (!row) {
   console.error('No account signs in with that contact. Ask the person to sign up first.');
   await close();
@@ -20,7 +24,11 @@ if (!row) {
 }
 await db.transaction(async (tx) => {
   await tx.update(users).set({ role: 'admin' }).where(eq(users.id, row.userId));
-  await writeAudit(tx, [{ actorId: null, action: 'user.role_changed', entityType: 'user', entityId: row.userId, data: { role: 'admin', via: 'cli' } }], new Date());
+  await writeAudit(
+    tx,
+    [{ actorId: null, action: 'user.role_changed', entityType: 'user', entityId: row.userId, data: { role: 'admin', via: 'cli' } }],
+    new Date(),
+  );
 });
 console.log(`User ${row.userId} is now an administrator.`);
 await close();

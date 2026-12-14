@@ -24,7 +24,8 @@ export function registerErrorHandler(app: FastifyInstance) {
       reply.status(STATUS[kind]).send({ error: { kind, message, details } } satisfies ErrorDto);
 
     if (err instanceof DomainError) return send(err.kind, err.message, err.details);
-    if (err instanceof SignupRequired) return send('signup_required', 'Tell us your name and accept the terms to finish creating your account.');
+    if (err instanceof SignupRequired)
+      return send('signup_required', 'Tell us your name and accept the terms to finish creating your account.');
     if (hasZodFastifySchemaValidationErrors(err)) {
       const first = err.validation[0];
       const field = first?.instancePath.replace(/^\//, '').replace(/\//g, '.');
@@ -37,5 +38,7 @@ export function registerErrorHandler(app: FastifyInstance) {
     return reply.status(500).send({ error: { kind: 'invalid', message: 'Something went wrong on our side. Please try again.' } });
   });
 
-  app.setNotFoundHandler((_req, reply) => reply.status(404).send({ error: { kind: 'not_found', message: 'Not found' } } satisfies ErrorDto));
+  app.setNotFoundHandler((_req, reply) =>
+    reply.status(404).send({ error: { kind: 'not_found', message: 'Not found' } } satisfies ErrorDto),
+  );
 }

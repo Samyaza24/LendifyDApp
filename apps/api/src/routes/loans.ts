@@ -76,7 +76,14 @@ export async function completionEffects(tx: Db, loan: Loan, done: Confirmed): Pr
   if (done.completed) {
     await adjustScore(tx, loan.borrowerId, SCORE_COMPLETED + (done.completedOnTime ? SCORE_ON_TIME : 0));
     for (const userId of [loan.borrowerId, loan.lenderId]) {
-      notices.push({ userId, kind: 'loan_completed', loanId: loan.id, title: 'Loan fully repaid', body: `The ${formatPeso(loan.amount)} loan is fully repaid and closed.`, channels: ['email'] });
+      notices.push({
+        userId,
+        kind: 'loan_completed',
+        loanId: loan.id,
+        title: 'Loan fully repaid',
+        body: `The ${formatPeso(loan.amount)} loan is fully repaid and closed.`,
+        channels: ['email'],
+      });
     }
   }
   return notices;
@@ -101,7 +108,8 @@ export const loanRoutes =
   async (app) => {
     const ACTION_LIMIT = { rateLimit: { max: 120, timeWindow: HOUR, keyGenerator: userKey } };
     // Called from inside a loan action's transaction, so it must use that transaction
-    const nameOf = async (tx: Db, id: string) => (await tx.select({ n: users.displayName }).from(users).where(eq(users.id, id)))[0]?.n ?? 'Someone';
+    const nameOf = async (tx: Db, id: string) =>
+      (await tx.select({ n: users.displayName }).from(users).where(eq(users.id, id)))[0]?.n ?? 'Someone';
 
     // ---------- reading ----------
 
@@ -110,7 +118,11 @@ export const loanRoutes =
       {
         schema: {
           tags: ['loans'],
-          querystring: z.object({ view: z.enum(['open', 'borrowing', 'lending', 'closed', 'all']).default('all'), cursor: z.string().max(80).optional(), limit: z.coerce.number().int().min(1).max(100).default(50) }),
+          querystring: z.object({
+            view: z.enum(['open', 'borrowing', 'lending', 'closed', 'all']).default('all'),
+            cursor: z.string().max(80).optional(),
+            limit: z.coerce.number().int().min(1).max(100).default(50),
+          }),
         },
       },
       async (req): Promise<Page<LoanSummaryDto>> => {
@@ -144,7 +156,11 @@ export const loanRoutes =
       const stored = await findLoan(deps.db, req.params.id);
       if (!stored || !viewerOf(stored.loan, user.id, isStaff(user))) throw notFound('Loan not found');
       const now = deps.clock();
-      const pdf = await renderAgreement(stored.loan, await publicProfile(deps.db, stored.loan.borrowerId, now), await publicProfile(deps.db, stored.loan.lenderId, now));
+      const pdf = await renderAgreement(
+        stored.loan,
+        await publicProfile(deps.db, stored.loan.borrowerId, now),
+        await publicProfile(deps.db, stored.loan.lenderId, now),
+      );
       return reply
         .header('Content-Type', 'application/pdf')
         .header('Content-Disposition', `inline; filename="lendify-agreement-${stored.loan.id.slice(0, 8)}.pdf"`)
@@ -169,12 +185,17 @@ export const loanRoutes =
         if (standing.limit.requiresCollateral && !body.collateral) {
           throw invalid('Offer collateral until an administrator verifies your identity. Verified members can request unsecured loans.');
         }
-        if (openRequestCount(user.id, standing.loans) >= OPEN_REQUESTS_MAX) throw conflict('You have too many open requests. Cancel one or wait for a reply.');
+        if (openRequestCount(user.id, standing.loans) >= OPEN_REQUESTS_MAX)
+          throw conflict('You have too many open requests. Cancel one or wait for a reply.');
         if (body.amount > standing.limit.available) {
-          throw new DomainError('limit_exceeded', `That is over your borrowing limit. You can request up to ${formatPeso(standing.limit.available)}.`, {
-            max: standing.limit.max,
-            available: standing.limit.available,
-          });
+          throw new DomainError(
+            'limit_exceeded',
+            `That is over your borrowing limit. You can request up to ${formatPeso(standing.limit.available)}.`,
+            {
+              max: standing.limit.max,
+              available: standing.limit.available,
+            },
+          );
         }
 
         const loan = newLoan(randomUUID(), user.id, { ...body, lenderId: lender.id }, now);
@@ -190,7 +211,19 @@ export const loanRoutes =
         ];
         await deps.db.transaction(async (tx) => {
           await insertLoan(tx, loan);
-          await writeAudit(tx, [{ actorId: user.id, action: 'loan.requested', entityType: 'loan', entityId: loan.id, data: { amount: loan.amount, lenderId: lender.id } }], new Date(now));
+          await writeAudit(
+            tx,
+            [
+              {
+                actorId: user.id,
+                action: 'loan.requested',
+                entityType: 'loan',
+                entityId: loan.id,
+                data: { amount: loan.amount, lenderId: lender.id },
+              },
+            ],
+            new Date(now),
+          );
           await insertNotices(tx, notices, now);
         });
         await queueMessages(deps, notices);
@@ -202,109 +235,193 @@ export const loanRoutes =
 
     app.post('/loans/:id/accept', { schema: { tags: ['loans'], params: loanParams }, config: ACTION_LIMIT }, async (req) => {
       const user = requireUser(req);
-      await runLoanAction(deps, user, req.params.id, (l, now) => accept(l, user.id, now, sha256Hex), async ({ tx, after }) => [
-        {
-          userId: after.borrowerId,
-          kind: 'loan_accepted',
-          loanId: after.id,
-          title: 'Request accepted',
-          body: `${await nameOf(tx, user.id)} accepted your request for ${formatPeso(after.amount)}. Review and sign the agreement to activate it.`,
-          channels: ['sms', 'email'],
-        },
-      ]);
+      await runLoanAction(
+        deps,
+        user,
+        req.params.id,
+        (l, now) => accept(l, user.id, now, sha256Hex),
+        async ({ tx, after }) => [
+          {
+            userId: after.borrowerId,
+            kind: 'loan_accepted',
+            loanId: after.id,
+            title: 'Request accepted',
+            body: `${await nameOf(tx, user.id)} accepted your request for ${formatPeso(after.amount)}. Review and sign the agreement to activate it.`,
+            channels: ['sms', 'email'],
+          },
+        ],
+      );
       return { ok: true };
     });
 
-    app.post('/loans/:id/decline', { schema: { tags: ['loans'], params: loanParams, body: reasonSchema }, config: ACTION_LIMIT }, async (req) => {
-      const user = requireUser(req);
-      await runLoanAction(deps, user, req.params.id, (l, now) => decline(l, user.id, req.body.reason, now), async ({ tx, after }) => [
-        {
-          userId: after.borrowerId,
-          kind: 'loan_declined',
-          loanId: after.id,
-          title: 'Request declined',
-          body: `${await nameOf(tx, user.id)} declined your request for ${formatPeso(after.amount)}.${req.body.reason ? ` Reason: ${req.body.reason}` : ''}`,
-          channels: ['email'],
-        },
-      ]);
-      return { ok: true };
-    });
+    app.post(
+      '/loans/:id/decline',
+      { schema: { tags: ['loans'], params: loanParams, body: reasonSchema }, config: ACTION_LIMIT },
+      async (req) => {
+        const user = requireUser(req);
+        await runLoanAction(
+          deps,
+          user,
+          req.params.id,
+          (l, now) => decline(l, user.id, req.body.reason, now),
+          async ({ tx, after }) => [
+            {
+              userId: after.borrowerId,
+              kind: 'loan_declined',
+              loanId: after.id,
+              title: 'Request declined',
+              body: `${await nameOf(tx, user.id)} declined your request for ${formatPeso(after.amount)}.${req.body.reason ? ` Reason: ${req.body.reason}` : ''}`,
+              channels: ['email'],
+            },
+          ],
+        );
+        return { ok: true };
+      },
+    );
 
     app.post('/loans/:id/cancel', { schema: { tags: ['loans'], params: loanParams }, config: ACTION_LIMIT }, async (req) => {
       const user = requireUser(req);
-      await runLoanAction(deps, user, req.params.id, (l, now) => cancel(l, user.id, now), async ({ tx, after }) => [
-        { userId: after.lenderId, kind: 'loan_cancelled', loanId: after.id, title: 'Request withdrawn', body: `${await nameOf(tx, user.id)} withdrew the request for ${formatPeso(after.amount)}.` },
-      ]);
-      return { ok: true };
-    });
-
-    app.post('/loans/:id/sign', { schema: { tags: ['loans'], params: loanParams, body: signSchema }, config: ACTION_LIMIT }, async (req) => {
-      const user = requireUser(req);
-      const { loan } = await runLoanAction(deps, user, req.params.id, (l, now) => sign(l, user.id, req.body.termsHash, now), async ({ tx, after, result: activated }) => {
-        if (activated) {
-          return [after.borrowerId, after.lenderId].map((userId) => ({
-            userId,
-            kind: 'loan_activated',
+      await runLoanAction(
+        deps,
+        user,
+        req.params.id,
+        (l, now) => cancel(l, user.id, now),
+        async ({ tx, after }) => [
+          {
+            userId: after.lenderId,
+            kind: 'loan_cancelled',
             loanId: after.id,
-            title: 'Loan is active',
-            body: `Both of you signed. The ${formatPeso(after.amount)} loan is now active.`,
-            channels: ['email' as const],
-          }));
-        }
-        const other = user.id === after.borrowerId ? after.lenderId : after.borrowerId;
-        return [{ userId: other, kind: 'signature_needed', loanId: after.id, title: 'Your signature is needed', body: `${await nameOf(tx, user.id)} signed the agreement. Sign it to activate the loan.`, channels: ['email'] }];
-      });
-      return { status: loan.status };
-    });
-
-    app.post('/loans/:id/notes', { schema: { tags: ['loans'], params: loanParams, body: noteSchema }, config: ACTION_LIMIT }, async (req) => {
-      const user = requireUser(req);
-      await runLoanAction(deps, user, req.params.id, (l, now) => addNote(l, user.id, req.body.note, now), async ({ tx, after }) => [
-        {
-          userId: user.id === after.borrowerId ? after.lenderId : after.borrowerId,
-          kind: 'note_added',
-          loanId: after.id,
-          title: 'New note on a loan',
-          body: `${await nameOf(tx, user.id)}: ${req.body.note.slice(0, 140)}`,
-        },
-      ]);
+            title: 'Request withdrawn',
+            body: `${await nameOf(tx, user.id)} withdrew the request for ${formatPeso(after.amount)}.`,
+          },
+        ],
+      );
       return { ok: true };
     });
+
+    app.post(
+      '/loans/:id/sign',
+      { schema: { tags: ['loans'], params: loanParams, body: signSchema }, config: ACTION_LIMIT },
+      async (req) => {
+        const user = requireUser(req);
+        const { loan } = await runLoanAction(
+          deps,
+          user,
+          req.params.id,
+          (l, now) => sign(l, user.id, req.body.termsHash, now),
+          async ({ tx, after, result: activated }) => {
+            if (activated) {
+              return [after.borrowerId, after.lenderId].map((userId) => ({
+                userId,
+                kind: 'loan_activated',
+                loanId: after.id,
+                title: 'Loan is active',
+                body: `Both of you signed. The ${formatPeso(after.amount)} loan is now active.`,
+                channels: ['email' as const],
+              }));
+            }
+            const other = user.id === after.borrowerId ? after.lenderId : after.borrowerId;
+            return [
+              {
+                userId: other,
+                kind: 'signature_needed',
+                loanId: after.id,
+                title: 'Your signature is needed',
+                body: `${await nameOf(tx, user.id)} signed the agreement. Sign it to activate the loan.`,
+                channels: ['email'],
+              },
+            ];
+          },
+        );
+        return { status: loan.status };
+      },
+    );
+
+    app.post(
+      '/loans/:id/notes',
+      { schema: { tags: ['loans'], params: loanParams, body: noteSchema }, config: ACTION_LIMIT },
+      async (req) => {
+        const user = requireUser(req);
+        await runLoanAction(
+          deps,
+          user,
+          req.params.id,
+          (l, now) => addNote(l, user.id, req.body.note, now),
+          async ({ tx, after }) => [
+            {
+              userId: user.id === after.borrowerId ? after.lenderId : after.borrowerId,
+              kind: 'note_added',
+              loanId: after.id,
+              title: 'New note on a loan',
+              body: `${await nameOf(tx, user.id)}: ${req.body.note.slice(0, 140)}`,
+            },
+          ],
+        );
+        return { ok: true };
+      },
+    );
 
     app.post('/loans/:id/default', { schema: { tags: ['loans'], params: loanParams }, config: ACTION_LIMIT }, async (req) => {
       const user = requireUser(req);
-      await runLoanAction(deps, user, req.params.id, (l, now) => markDefaulted(l, user.id, now), ({ tx, after }) => defaultEffects(tx, after, false));
+      await runLoanAction(
+        deps,
+        user,
+        req.params.id,
+        (l, now) => markDefaulted(l, user.id, now),
+        ({ tx, after }) => defaultEffects(tx, after, false),
+      );
       return { ok: true };
     });
 
     app.post('/loans/:id/claim-collateral', { schema: { tags: ['loans'], params: loanParams }, config: ACTION_LIMIT }, async (req) => {
       const user = requireUser(req);
-      await runLoanAction(deps, user, req.params.id, (l, now) => claimCollateral(l, user.id, now), ({ tx, after }) => defaultEffects(tx, after, true));
+      await runLoanAction(
+        deps,
+        user,
+        req.params.id,
+        (l, now) => claimCollateral(l, user.id, now),
+        ({ tx, after }) => defaultEffects(tx, after, true),
+      );
       return { ok: true };
     });
 
     // ---------- repayments ----------
 
-    app.post('/loans/:id/receipts', { schema: { tags: ['repayments'], params: loanParams }, config: ACTION_LIMIT }, async (req, reply): Promise<UploadDto> => {
-      const user = requireUser(req);
-      const stored = await findLoan(deps.db, req.params.id);
-      if (!stored || stored.loan.borrowerId !== user.id) throw notFound('Loan not found');
-      const file = await req.file();
-      if (!file) throw invalid('Attach a receipt file');
-      if (!RECEIPT_TYPES.has(file.mimetype)) throw invalid('Receipts must be JPEG, PNG, WebP or PDF');
-      const body = await file.toBuffer();
-      if (file.file.truncated) throw invalid('Receipts must be 5 MB or smaller');
-      const key = `receipts/${stored.loan.id}/${randomUUID()}`;
-      const sha256 = sha256Hex(body);
-      await deps.storage.put(key, body, file.mimetype);
-      await deps.db.insert(uploads).values({ key, ownerId: user.id, loanId: stored.loan.id, contentType: file.mimetype, sha256, size: body.length, createdAt: new Date(deps.clock()) });
-      reply.status(201);
-      return { key, sha256 };
-    });
+    app.post(
+      '/loans/:id/receipts',
+      { schema: { tags: ['repayments'], params: loanParams }, config: ACTION_LIMIT },
+      async (req, reply): Promise<UploadDto> => {
+        const user = requireUser(req);
+        const stored = await findLoan(deps.db, req.params.id);
+        if (!stored || stored.loan.borrowerId !== user.id) throw notFound('Loan not found');
+        const file = await req.file();
+        if (!file) throw invalid('Attach a receipt file');
+        if (!RECEIPT_TYPES.has(file.mimetype)) throw invalid('Receipts must be JPEG, PNG, WebP or PDF');
+        const body = await file.toBuffer();
+        if (file.file.truncated) throw invalid('Receipts must be 5 MB or smaller');
+        const key = `receipts/${stored.loan.id}/${randomUUID()}`;
+        const sha256 = sha256Hex(body);
+        await deps.storage.put(key, body, file.mimetype);
+        await deps.db.insert(uploads).values({
+          key,
+          ownerId: user.id,
+          loanId: stored.loan.id,
+          contentType: file.mimetype,
+          sha256,
+          size: body.length,
+          createdAt: new Date(deps.clock()),
+        });
+        reply.status(201);
+        return { key, sha256 };
+      },
+    );
 
     app.post(
       '/loans/:id/repayments',
-      { schema: { tags: ['repayments'], params: loanParams, body: repaymentSchema }, config: { rateLimit: { max: 50, timeWindow: HOUR, keyGenerator: userKey } } },
+      {
+        schema: { tags: ['repayments'], params: loanParams, body: repaymentSchema },
+        config: { rateLimit: { max: 50, timeWindow: HOUR, keyGenerator: userKey } },
+      },
       async (req, reply) => {
         const user = requireUser(req);
         const body = req.body;
@@ -339,55 +456,96 @@ export const loanRoutes =
       },
     );
 
-    app.post('/loans/:id/repayments/:index/confirm', { schema: { tags: ['repayments'], params: repaymentParams, body: noteSchema }, config: ACTION_LIMIT }, async (req) => {
-      const user = requireUser(req);
-      const { loan } = await runLoanAction(
-        deps,
-        user,
-        req.params.id,
-        (l, now) => confirmRepayment(l, user.id, req.params.index, req.body.note, now),
-        ({ tx, after, result }) => completionEffects(tx, after, result),
-      );
-      return { status: loan.status };
-    });
+    app.post(
+      '/loans/:id/repayments/:index/confirm',
+      { schema: { tags: ['repayments'], params: repaymentParams, body: noteSchema }, config: ACTION_LIMIT },
+      async (req) => {
+        const user = requireUser(req);
+        const { loan } = await runLoanAction(
+          deps,
+          user,
+          req.params.id,
+          (l, now) => confirmRepayment(l, user.id, req.params.index, req.body.note, now),
+          ({ tx, after, result }) => completionEffects(tx, after, result),
+        );
+        return { status: loan.status };
+      },
+    );
 
-    app.post('/loans/:id/repayments/:index/reject', { schema: { tags: ['repayments'], params: repaymentParams, body: requiredReasonSchema }, config: ACTION_LIMIT }, async (req) => {
-      const user = requireUser(req);
-      await runLoanAction(deps, user, req.params.id, (l, now) => rejectRepayment(l, user.id, req.params.index, req.body.reason, now), ({ after }) => [
-        {
-          userId: after.borrowerId,
-          kind: 'repayment_rejected',
-          loanId: after.id,
-          title: 'Payment rejected',
-          body: `The lender rejected a payment: ${req.body.reason}. If you did pay, you can contest it from the loan page.`,
-          channels: ['sms', 'email'],
-        },
-      ]);
-      return { ok: true };
-    });
+    app.post(
+      '/loans/:id/repayments/:index/reject',
+      { schema: { tags: ['repayments'], params: repaymentParams, body: requiredReasonSchema }, config: ACTION_LIMIT },
+      async (req) => {
+        const user = requireUser(req);
+        await runLoanAction(
+          deps,
+          user,
+          req.params.id,
+          (l, now) => rejectRepayment(l, user.id, req.params.index, req.body.reason, now),
+          ({ after }) => [
+            {
+              userId: after.borrowerId,
+              kind: 'repayment_rejected',
+              loanId: after.id,
+              title: 'Payment rejected',
+              body: `The lender rejected a payment: ${req.body.reason}. If you did pay, you can contest it from the loan page.`,
+              channels: ['sms', 'email'],
+            },
+          ],
+        );
+        return { ok: true };
+      },
+    );
 
-    app.post('/loans/:id/repayments/:index/question', { schema: { tags: ['repayments'], params: repaymentParams, body: requiredReasonSchema }, config: ACTION_LIMIT }, async (req) => {
-      const user = requireUser(req);
-      await runLoanAction(deps, user, req.params.id, (l, now) => questionRepayment(l, user.id, req.params.index, req.body.reason, now), ({ after }) => [
-        { userId: after.borrowerId, kind: 'repayment_questioned', loanId: after.id, title: 'Your lender has a question', body: req.body.reason, channels: ['email'] },
-      ]);
-      return { ok: true };
-    });
+    app.post(
+      '/loans/:id/repayments/:index/question',
+      { schema: { tags: ['repayments'], params: repaymentParams, body: requiredReasonSchema }, config: ACTION_LIMIT },
+      async (req) => {
+        const user = requireUser(req);
+        await runLoanAction(
+          deps,
+          user,
+          req.params.id,
+          (l, now) => questionRepayment(l, user.id, req.params.index, req.body.reason, now),
+          ({ after }) => [
+            {
+              userId: after.borrowerId,
+              kind: 'repayment_questioned',
+              loanId: after.id,
+              title: 'Your lender has a question',
+              body: req.body.reason,
+              channels: ['email'],
+            },
+          ],
+        );
+        return { ok: true };
+      },
+    );
 
-    app.post('/loans/:id/repayments/:index/contest', { schema: { tags: ['repayments'], params: repaymentParams, body: requiredReasonSchema }, config: ACTION_LIMIT }, async (req) => {
-      const user = requireUser(req);
-      await runLoanAction(deps, user, req.params.id, (l, now) => contestRejection(l, user.id, req.params.index, req.body.reason, now), ({ after }) => [
-        {
-          userId: after.lenderId,
-          kind: 'contest_opened',
-          loanId: after.id,
-          title: 'A rejected payment is being contested',
-          body: 'The borrower contested a payment you rejected. An administrator will review it; default actions are paused until then.',
-          channels: ['email'],
-        },
-      ]);
-      return { ok: true };
-    });
+    app.post(
+      '/loans/:id/repayments/:index/contest',
+      { schema: { tags: ['repayments'], params: repaymentParams, body: requiredReasonSchema }, config: ACTION_LIMIT },
+      async (req) => {
+        const user = requireUser(req);
+        await runLoanAction(
+          deps,
+          user,
+          req.params.id,
+          (l, now) => contestRejection(l, user.id, req.params.index, req.body.reason, now),
+          ({ after }) => [
+            {
+              userId: after.lenderId,
+              kind: 'contest_opened',
+              loanId: after.id,
+              title: 'A rejected payment is being contested',
+              body: 'The borrower contested a payment you rejected. An administrator will review it; default actions are paused until then.',
+              channels: ['email'],
+            },
+          ],
+        );
+        return { ok: true };
+      },
+    );
 
     app.get('/loans/:id/repayments/:index/receipt', { schema: { tags: ['repayments'], params: repaymentParams } }, async (req, reply) => {
       const user = requireUser(req);
@@ -396,6 +554,10 @@ export const loanRoutes =
       const key = stored.loan.repayments[req.params.index]?.receiptKey;
       const file = key ? await deps.storage.get(key) : null;
       if (!file) throw notFound('No receipt for this payment');
-      return reply.header('Content-Type', file.contentType).header('Cache-Control', 'private, no-store').header('Content-Disposition', 'inline').send(file.body);
+      return reply
+        .header('Content-Type', file.contentType)
+        .header('Cache-Control', 'private, no-store')
+        .header('Content-Disposition', 'inline')
+        .send(file.body);
     });
   };

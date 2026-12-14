@@ -43,7 +43,11 @@ export function useLoan(id: string) {
 }
 
 export function useNotifications() {
-  return useQuery({ queryKey: ['notifications'], queryFn: () => api.get<Page<NotificationDto>>('/notifications?limit=50'), refetchInterval: POLL_MS });
+  return useQuery({
+    queryKey: ['notifications'],
+    queryFn: () => api.get<Page<NotificationDto>>('/notifications?limit=50'),
+    refetchInterval: POLL_MS,
+  });
 }
 
 export function usePublicProfile(handle: string | null) {
@@ -56,15 +60,28 @@ export function usePublicProfile(handle: string | null) {
 }
 
 export function useAdminUsers(enabled: boolean, q: string) {
-  return useQuery({ queryKey: ['admin', 'users', q], enabled, queryFn: () => api.get<Page<AdminUserDto>>(`/admin/users?limit=100&q=${encodeURIComponent(q)}`) });
+  return useQuery({
+    queryKey: ['admin', 'users', q],
+    enabled,
+    queryFn: () => api.get<Page<AdminUserDto>>(`/admin/users?limit=100&q=${encodeURIComponent(q)}`),
+  });
 }
 
 export function useVerifications(userId: string | null) {
-  return useQuery({ queryKey: ['admin', 'verifications', userId], enabled: !!userId, queryFn: () => api.get<VerificationDto[]>(`/admin/users/${userId}/verifications`) });
+  return useQuery({
+    queryKey: ['admin', 'verifications', userId],
+    enabled: !!userId,
+    queryFn: () => api.get<VerificationDto[]>(`/admin/users/${userId}/verifications`),
+  });
 }
 
 export function useContests(enabled: boolean) {
-  return useQuery({ queryKey: ['admin', 'contests'], enabled, queryFn: () => api.get<ContestDto[]>('/admin/contests'), refetchInterval: POLL_MS });
+  return useQuery({
+    queryKey: ['admin', 'contests'],
+    enabled,
+    queryFn: () => api.get<ContestDto[]>('/admin/contests'),
+    refetchInterval: POLL_MS,
+  });
 }
 
 export function useAudit(enabled: boolean, entityId: string) {

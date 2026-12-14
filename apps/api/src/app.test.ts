@@ -12,7 +12,14 @@ afterEach(() => h.close());
 const COLLATERAL = { kind: 'vehicle', description: '2019 Honda Click 125', value: 8_000_00 };
 
 async function request(borrower: Client, lender: Client, amount = 3_000_00, collateral: unknown = COLLATERAL) {
-  return borrower.post('/loans', { lenderHandle: lender.handle, amount, rateBp: 1_200, durationDays: 30, purpose: 'Store stock', collateral });
+  return borrower.post('/loans', {
+    lenderHandle: lender.handle,
+    amount,
+    rateBp: 1_200,
+    durationDays: 30,
+    purpose: 'Store stock',
+    collateral,
+  });
 }
 
 /** Request, accept and sign: returns the active loan's id */
@@ -38,7 +45,12 @@ describe('sign-in', () => {
 
     const contact = { channel: 'sms', destination: '+639171111111' };
     await h.app.inject({ method: 'POST', url: '/api/auth/code', headers: { 'x-csrf': '1' }, payload: contact });
-    const again = await h.app.inject({ method: 'POST', url: '/api/auth/verify', headers: { 'x-csrf': '1' }, payload: { contact, code: h.codes.get('+639171111111') } });
+    const again = await h.app.inject({
+      method: 'POST',
+      url: '/api/auth/verify',
+      headers: { 'x-csrf': '1' },
+      payload: { contact, code: h.codes.get('+639171111111') },
+    });
     expect(again.statusCode).toBe(200);
     expect(again.json().id).toBe(alice.id);
   });
@@ -47,9 +59,19 @@ describe('sign-in', () => {
     const contact = { channel: 'email', destination: 'new@example.com' };
     await h.app.inject({ method: 'POST', url: '/api/auth/code', headers: { 'x-csrf': '1' }, payload: contact });
     const code = h.codes.get('new@example.com');
-    const wrong = await h.app.inject({ method: 'POST', url: '/api/auth/verify', headers: { 'x-csrf': '1' }, payload: { contact, code: code === '000000' ? '111111' : '000000' } });
+    const wrong = await h.app.inject({
+      method: 'POST',
+      url: '/api/auth/verify',
+      headers: { 'x-csrf': '1' },
+      payload: { contact, code: code === '000000' ? '111111' : '000000' },
+    });
     expect(wrong.statusCode).toBe(400);
-    const needsName = await h.app.inject({ method: 'POST', url: '/api/auth/verify', headers: { 'x-csrf': '1' }, payload: { contact, code } });
+    const needsName = await h.app.inject({
+      method: 'POST',
+      url: '/api/auth/verify',
+      headers: { 'x-csrf': '1' },
+      payload: { contact, code },
+    });
     expect(needsName.statusCode).toBe(422);
     expect(needsName.json().error.kind).toBe('signup_required');
   });
@@ -219,7 +241,9 @@ describe('contested payments', () => {
     const id = await activeLoan(alice, bob);
     const idx = (await pay(alice, id, 3_029_59)).json.index;
     await bob.post(`/loans/${id}/repayments/${idx}/reject`, { reason: 'Never arrived' });
-    expect((await alice.post(`/loans/${id}/repayments/${idx}/contest`, { reason: 'BPI ref 998877, screenshot attached' })).status).toBe(200);
+    expect((await alice.post(`/loans/${id}/repayments/${idx}/contest`, { reason: 'BPI ref 998877, screenshot attached' })).status).toBe(
+      200,
+    );
 
     await h.advance(40 * DAY);
     await runSweep(h.deps);
@@ -232,7 +256,10 @@ describe('contested payments', () => {
     expect(queue).toHaveLength(1);
     expect(queue[0].rejectionReason).toBe('Never arrived');
 
-    const decided = await support.post(`/admin/loans/${id}/repayments/${idx}/resolve`, { outcome: 'borrower', note: 'Bank statement shows the transfer' });
+    const decided = await support.post(`/admin/loans/${id}/repayments/${idx}/resolve`, {
+      outcome: 'borrower',
+      note: 'Bank statement shows the transfer',
+    });
     expect(decided.status).toBe(200);
     const after = (await alice.get(`/loans/${id}`)).json;
     expect(after.loan.repayments[idx].status).toBe('confirmed');
@@ -280,7 +307,11 @@ describe('receipts, staff and privacy', () => {
     const alice = await signUp(h, 'Alice', '+639171111111');
 
     expect((await support.post(`/admin/users/${support.id}/verify`, { method: 'self', evidenceNote: 'self' })).status).toBe(400);
-    await support.post(`/admin/users/${alice.id}/verify`, { method: 'PhilSys ID on video call', evidenceNote: 'PSN ending 4321', validMonths: 12 });
+    await support.post(`/admin/users/${alice.id}/verify`, {
+      method: 'PhilSys ID on video call',
+      evidenceNote: 'PSN ending 4321',
+      validMonths: 12,
+    });
     const me = (await alice.get('/me')).json;
     expect(me.verified).toBe(true);
     expect(me.limit).toMatchObject({ max: 15_000_00, requiresCollateral: false });
@@ -299,7 +330,13 @@ describe('receipts, staff and privacy', () => {
   it('exports and deletes personal data while keeping loan records', async () => {
     const alice = await signUp(h, 'Alice', '+639171111111');
     const bob = await signUp(h, 'Bob', '+639172222222');
-    await alice.put('/me/profile', { displayName: 'Alice', handle: 'alice', employment: 'Teacher', monthlyIncome: 25_000_00, bankAccount: 'GCash 0917 111 1111' });
+    await alice.put('/me/profile', {
+      displayName: 'Alice',
+      handle: 'alice',
+      employment: 'Teacher',
+      monthlyIncome: 25_000_00,
+      bankAccount: 'GCash 0917 111 1111',
+    });
     expect((await alice.get('/me/private')).json).toMatchObject({ employment: 'Teacher', bankAccount: 'GCash 0917 111 1111' });
     const id = (await request(alice, bob)).json.id;
 
@@ -324,7 +361,9 @@ describe('rate limits', () => {
     const contact = { channel: 'sms', destination: '+639176666666' };
     const statuses = [];
     for (let i = 0; i < 6; i++) {
-      statuses.push((await h.app.inject({ method: 'POST', url: '/api/auth/code', headers: { 'x-csrf': '1' }, payload: contact })).statusCode);
+      statuses.push(
+        (await h.app.inject({ method: 'POST', url: '/api/auth/code', headers: { 'x-csrf': '1' }, payload: contact })).statusCode,
+      );
     }
     expect(statuses.slice(0, 5).every((s) => s === 204)).toBe(true);
     expect(statuses[5]).toBe(429);

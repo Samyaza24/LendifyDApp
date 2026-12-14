@@ -39,7 +39,9 @@ const codeHash = (deps: Deps, lookup: string, code: string) => sha256Hex(`${deps
 export async function requestCode(deps: Deps, contact: ContactBody): Promise<void> {
   const lookup = deps.crypto.lookup(contact.destination);
   const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
-  await deps.db.insert(otpCodes).values({ contactLookup: lookup, codeHash: codeHash(deps, lookup, code), expiresAt: new Date(deps.clock() + CODE_TTL_MS) });
+  await deps.db
+    .insert(otpCodes)
+    .values({ contactLookup: lookup, codeHash: codeHash(deps, lookup, code), expiresAt: new Date(deps.clock() + CODE_TTL_MS) });
   const text = `${code} is your Lendify sign-in code. It expires in 10 minutes. Never share it with anyone.`;
   if (contact.channel === 'sms') await deps.messenger.sendSms(contact.destination, text);
   else await deps.messenger.sendEmail(contact.destination, 'Your Lendify sign-in code', text);
@@ -68,18 +70,28 @@ export async function verifyCode(deps: Deps, input: VerifyInput): Promise<{ user
   const expected = Buffer.from(otp.codeHash, 'hex');
   const given = Buffer.from(codeHash(deps, lookup, input.code.trim()), 'hex');
   if (!timingSafeEqual(expected, given)) {
-    await deps.db.update(otpCodes).set({ attempts: otp.attempts + 1 }).where(eq(otpCodes.id, otp.id));
+    await deps.db
+      .update(otpCodes)
+      .set({ attempts: otp.attempts + 1 })
+      .where(eq(otpCodes.id, otp.id));
     throw wrong;
   }
 
-  const [existing] = await deps.db.select({ userId: userPrivate.userId }).from(userPrivate).where(eq(userPrivate.contactLookup, lookup)).limit(1);
+  const [existing] = await deps.db
+    .select({ userId: userPrivate.userId })
+    .from(userPrivate)
+    .where(eq(userPrivate.contactLookup, lookup))
+    .limit(1);
   if (!existing && !input.signup) {
     // The code stays valid so the person can finish signing up with it
     throw new SignupRequired();
   }
 
   return deps.db.transaction(async (tx) => {
-    await tx.update(otpCodes).set({ consumedAt: new Date(now) }).where(eq(otpCodes.id, otp.id));
+    await tx
+      .update(otpCodes)
+      .set({ consumedAt: new Date(now) })
+      .where(eq(otpCodes.id, otp.id));
     if (existing) return { userId: existing.userId, created: false };
     const displayName = input.signup!.displayName.trim();
     const [user] = await tx
@@ -149,7 +161,13 @@ export async function loadSession(deps: Deps, req: FastifyRequest): Promise<void
   const id = sha256Hex(token);
   const now = deps.clock();
   const [row] = await deps.db
-    .select({ userId: sessions.userId, lastSeenAt: sessions.lastSeenAt, expiresAt: sessions.expiresAt, role: users.role, deletedAt: users.deletedAt })
+    .select({
+      userId: sessions.userId,
+      lastSeenAt: sessions.lastSeenAt,
+      expiresAt: sessions.expiresAt,
+      role: users.role,
+      deletedAt: users.deletedAt,
+    })
     .from(sessions)
     .innerJoin(users, eq(users.id, sessions.userId))
     .where(eq(sessions.id, id))
@@ -160,7 +178,10 @@ export async function loadSession(deps: Deps, req: FastifyRequest): Promise<void
     return;
   }
   if (now - row.lastSeenAt.getTime() > TOUCH_EVERY_MS) {
-    await deps.db.update(sessions).set({ lastSeenAt: new Date(now) }).where(eq(sessions.id, id));
+    await deps.db
+      .update(sessions)
+      .set({ lastSeenAt: new Date(now) })
+      .where(eq(sessions.id, id));
   }
   req.user = { id: row.userId, role: row.role, sessionId: id };
 }

@@ -41,7 +41,11 @@ export function Lend() {
                 ))}
               </div>
             ) : (
-              <EmptyState icon={<Inbox className="size-5" />} title="No requests right now" body="When someone uses your invite link, their request appears here and you get a message." />
+              <EmptyState
+                icon={<Inbox className="size-5" />}
+                title="No requests right now"
+                body="When someone uses your invite link, their request appears here and you get a message."
+              />
             )}
           </Card>
 
@@ -54,7 +58,11 @@ export function Lend() {
                 ))}
               </div>
             ) : (
-              <EmptyState icon={<HandCoins className="size-5" />} title="Nothing funded yet" body="Loans you accept show up here until they are repaid." />
+              <EmptyState
+                icon={<HandCoins className="size-5" />}
+                title="Nothing funded yet"
+                body="Loans you accept show up here until they are repaid."
+              />
             )}
           </Card>
         </>

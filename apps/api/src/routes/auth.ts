@@ -16,7 +16,11 @@ export const authRoutes =
         schema: { body: contactSchema, tags: ['auth'], summary: 'Send a sign-in code by SMS or email' },
         config: {
           // Per destination, so nobody can flood one person's phone
-          rateLimit: { max: 5, timeWindow: FIFTEEN_MIN, keyGenerator: (req) => `code:${deps.crypto.lookup((req.body as { destination?: string })?.destination ?? '')}` },
+          rateLimit: {
+            max: 5,
+            timeWindow: FIFTEEN_MIN,
+            keyGenerator: (req) => `code:${deps.crypto.lookup((req.body as { destination?: string })?.destination ?? '')}`,
+          },
         },
       },
       async (req, reply) => {
@@ -33,7 +37,10 @@ export const authRoutes =
           summary: 'Check a code and sign in (creates the account on first sign-in)',
           body: z.object({
             contact: contactSchema,
-            code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code'),
+            code: z
+              .string()
+              .trim()
+              .regex(/^\d{6}$/, 'Enter the 6-digit code'),
             signup: z
               .object({
                 displayName: z.string().trim().min(1, 'Enter your name').max(100),

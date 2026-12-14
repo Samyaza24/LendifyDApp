@@ -40,8 +40,16 @@ function AmountsCard({ d }: { d: LoanDetailDto }) {
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
           <Stat label="Remaining" value={peso(a.remaining)} tone={loan.status === 'overdue' ? 'text-bad' : undefined} />
           <Stat label="Confirmed paid" value={peso(a.confirmed)} />
-          <Stat label="Total due" value={peso(a.totalDue)} hint={a.lateCharge > 0 ? `incl. ${peso(a.lateCharge)} late charge` : undefined} />
-          <Stat label={late ? 'Overdue by' : 'Due date'} value={loan.dueAt ? (late ? `${-days!} days` : formatDate(loan.dueAt)) : 'After acceptance'} tone={late ? 'text-bad' : undefined} />
+          <Stat
+            label="Total due"
+            value={peso(a.totalDue)}
+            hint={a.lateCharge > 0 ? `incl. ${peso(a.lateCharge)} late charge` : undefined}
+          />
+          <Stat
+            label={late ? 'Overdue by' : 'Due date'}
+            value={loan.dueAt ? (late ? `${-days!} days` : formatDate(loan.dueAt)) : 'After acceptance'}
+            tone={late ? 'text-bad' : undefined}
+          />
         </div>
         {loan.acceptedAt && (
           <div className="space-y-1.5">
@@ -66,7 +74,12 @@ function TermsCard({ d }: { d: LoanDetailDto }) {
         title="Terms"
         action={
           loan.termsHash && (
-            <a href={`/api/loans/${loan.id}/agreement.pdf`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-sm text-info hover:underline">
+            <a
+              href={`/api/loans/${loan.id}/agreement.pdf`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-sm text-info hover:underline"
+            >
               <FileText className="size-4" /> Agreement
             </a>
           )
@@ -106,12 +119,18 @@ function DefaultControls({ d }: { d: LoanDetailDto }) {
   const close = () => setOpen(null);
   const url = `/loans/${d.loan.id}`;
   const markDefault = useAction(() => api.post(`${url}/default`), { success: 'Loan marked as defaulted.', onSuccess: close });
-  const claim = useAction(() => api.post(`${url}/claim-collateral`), { success: 'Collateral claimed. The loan is now defaulted.', onSuccess: close });
+  const claim = useAction(() => api.post(`${url}/claim-collateral`), {
+    success: 'Collateral claimed. The loan is now defaulted.',
+    onSuccess: close,
+  });
   if (!d.canMarkDefaulted && !d.canClaimCollateral) return null;
 
   return (
     <Card className="border-bad/30">
-      <CardHeader title="Missed payment" description="The due date has passed with money still owed. These actions are permanent and lower the borrower’s score." />
+      <CardHeader
+        title="Missed payment"
+        description="The due date has passed with money still owed. These actions are permanent and lower the borrower’s score."
+      />
       <CardBody className="flex flex-wrap gap-2">
         {d.canClaimCollateral && (
           <Button variant="danger" onClick={() => setOpen('claim')} icon={<Gavel className="size-4" />}>

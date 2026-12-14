@@ -8,7 +8,8 @@ import type { PublicProfileDto } from '../dto.ts';
 
 // The standard PDF fonts cannot draw the peso sign
 const money = (c: number) => formatPeso(c).replace('₱', 'PHP ');
-const day = (ms: number | null) => (ms === null ? '-' : new Date(ms).toLocaleDateString('en-PH', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'Asia/Manila' }));
+const day = (ms: number | null) =>
+  ms === null ? '-' : new Date(ms).toLocaleDateString('en-PH', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'Asia/Manila' });
 const stamp = (ms: number | null) => (ms === null ? 'not signed' : new Date(ms).toLocaleString('en-PH', { timeZone: 'Asia/Manila' }));
 
 export async function renderAgreement(loan: Loan, borrower: PublicProfileDto, lender: PublicProfileDto): Promise<Uint8Array> {
@@ -49,7 +50,12 @@ export async function renderAgreement(loan: Loan, borrower: PublicProfileDto, le
   row('Accepted', day(loan.acceptedAt));
   row('Due date', day(loan.dueAt));
   row('Late payments', 'Loan rate + 5% a year on the principal, per full day overdue');
-  row('Collateral', loan.collateral ? `${loan.collateral.kind.replace('_', ' ')}: ${loan.collateral.description} (${money(loan.collateral.value)})` : 'None');
+  row(
+    'Collateral',
+    loan.collateral
+      ? `${loan.collateral.kind.replace('_', ' ')}: ${loan.collateral.description} (${money(loan.collateral.value)})`
+      : 'None',
+  );
   if (loan.collateral) row('', 'The lender may claim it 7 days after a missed due date.');
   if (loan.purpose) row('Purpose', loan.purpose);
   y -= 10;

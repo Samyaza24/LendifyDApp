@@ -24,7 +24,11 @@ function Person({ role, p, isMe }: { role: string; p: PublicProfileDto; isMe: bo
           <Badge tone={p.creditScore >= 600 ? 'ok' : p.creditScore >= 400 ? 'neutral' : 'bad'}>Score {p.creditScore}</Badge>
           <Badge>{r.completedAsBorrower} repaid</Badge>
           {/* How many different verified lenders that record comes from */}
-          {r.completedAsBorrower > 0 && <Badge>{r.qualifyingLenders} verified lender{r.qualifyingLenders === 1 ? '' : 's'}</Badge>}
+          {r.completedAsBorrower > 0 && (
+            <Badge>
+              {r.qualifyingLenders} verified lender{r.qualifyingLenders === 1 ? '' : 's'}
+            </Badge>
+          )}
           {r.activeAsBorrower > 0 && <Badge>{r.activeAsBorrower} borrowing now</Badge>}
           {!p.verified && <Badge tone="info">Unverified</Badge>}
           {p.defaulted && (

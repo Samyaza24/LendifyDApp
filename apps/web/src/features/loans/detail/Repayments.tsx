@@ -37,8 +37,14 @@ export function Repayments({ loan, viewer, open }: { loan: LoanDto; viewer: View
   const close = () => setPending(null);
   const url = (r: RepaymentDto, action: string) => `/loans/${loan.id}/repayments/${r.index}/${action}`;
 
-  const confirm = useAction(({ r, note }: { r: RepaymentDto; note: string }) => api.post(url(r, 'confirm'), { note }), { success: 'Payment confirmed.', onSuccess: close });
-  const reject = useAction(({ r, note }: { r: RepaymentDto; note: string }) => api.post(url(r, 'reject'), { reason: note }), { success: 'Payment rejected.', onSuccess: close });
+  const confirm = useAction(({ r, note }: { r: RepaymentDto; note: string }) => api.post(url(r, 'confirm'), { note }), {
+    success: 'Payment confirmed.',
+    onSuccess: close,
+  });
+  const reject = useAction(({ r, note }: { r: RepaymentDto; note: string }) => api.post(url(r, 'reject'), { reason: note }), {
+    success: 'Payment rejected.',
+    onSuccess: close,
+  });
   const question = useAction(({ r, note }: { r: RepaymentDto; note: string }) => api.post(url(r, 'question'), { reason: note }), {
     success: 'Your question was sent to the borrower.',
     onSuccess: close,
@@ -53,7 +59,10 @@ export function Repayments({ loan, viewer, open }: { loan: LoanDto; viewer: View
 
   return (
     <Card>
-      <CardHeader title="Payments" description={viewer === 'lender' ? 'Confirm each payment once it has reached you.' : 'Your lender confirms each payment you log.'} />
+      <CardHeader
+        title="Payments"
+        description={viewer === 'lender' ? 'Confirm each payment once it has reached you.' : 'Your lender confirms each payment you log.'}
+      />
       {items.length === 0 ? (
         <EmptyState icon={<ReceiptText className="size-5" />} title="No payments logged yet" />
       ) : (
@@ -75,7 +84,12 @@ export function Repayments({ loan, viewer, open }: { loan: LoanDto; viewer: View
                 {r.note && <p className="text-sm">{r.note}</p>}
                 {r.hasReceipt && (
                   <div className="flex flex-wrap items-center gap-3 text-xs">
-                    <a href={`/api/loans/${loan.id}/repayments/${r.index}/receipt`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-info hover:underline">
+                    <a
+                      href={`/api/loans/${loan.id}/repayments/${r.index}/receipt`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-info hover:underline"
+                    >
                       <Paperclip className="size-3.5" /> View receipt
                     </a>
                     {r.receiptSha256 && (
@@ -85,7 +99,9 @@ export function Repayments({ loan, viewer, open }: { loan: LoanDto; viewer: View
                     )}
                   </div>
                 )}
-                {r.responseNote && r.status !== 'confirmed' && <p className="rounded-lg bg-surface-muted px-3 py-2 text-sm text-muted">Lender: {r.responseNote}</p>}
+                {r.responseNote && r.status !== 'confirmed' && (
+                  <p className="rounded-lg bg-surface-muted px-3 py-2 text-sm text-muted">Lender: {r.responseNote}</p>
+                )}
                 {r.responseNote && r.status === 'confirmed' && <p className="text-sm text-muted">Lender: {r.responseNote}</p>}
                 <ContestNote r={r} />
                 {canRespond && unsettled && (
@@ -104,7 +120,12 @@ export function Repayments({ loan, viewer, open }: { loan: LoanDto; viewer: View
                   </div>
                 )}
                 {viewer === 'borrower' && r.status === 'rejected' && !r.contest && (
-                  <Button size="sm" variant="secondary" onClick={() => setPending({ kind: 'contest', r })} icon={<Gavel className="size-4" />}>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setPending({ kind: 'contest', r })}
+                    icon={<Gavel className="size-4" />}
+                  >
                     I did pay: contest this
                   </Button>
                 )}
@@ -150,7 +171,11 @@ export function Repayments({ loan, viewer, open }: { loan: LoanDto; viewer: View
         onClose={close}
         title="Contest this rejected payment?"
         body="An administrator reviews what both of you say and decides whether it counts. Until then, the lender cannot mark the loan as defaulted or claim collateral."
-        reason={{ label: 'Why should it count?', placeholder: 'e.g. Sent via BPI on Jan 5, reference 998877. Receipt attached above.', required: true }}
+        reason={{
+          label: 'Why should it count?',
+          placeholder: 'e.g. Sent via BPI on Jan 5, reference 998877. Receipt attached above.',
+          required: true,
+        }}
         confirmLabel="Send to an administrator"
         loading={contest.isPending}
         onConfirm={(note) => pending && contest.mutate({ r: pending.r, note })}

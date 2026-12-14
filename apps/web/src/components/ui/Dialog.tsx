@@ -73,7 +73,16 @@ function ConfirmForm({ onClose, body, confirmLabel, danger, loading, reason, onC
       >
         {reason && (
           <Field label={reason.label} optional={!reason.required}>
-            {(p) => <Textarea {...p} value={text} onChange={(e) => setText(e.target.value)} placeholder={reason.placeholder} maxLength={2000} autoFocus />}
+            {(p) => (
+              <Textarea
+                {...p}
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder={reason.placeholder}
+                maxLength={2000}
+                autoFocus
+              />
+            )}
           </Field>
         )}
         <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">

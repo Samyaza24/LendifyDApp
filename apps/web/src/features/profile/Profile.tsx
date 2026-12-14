@@ -72,13 +72,32 @@ function DetailsForm({ me, priv }: { me: MeDto; priv: PrivateProfileDto }) {
     >
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Display name" error={touched ? errors.displayName : null} hint="Shown to the people you deal with">
-          {(p) => <Input {...p} value={f.displayName} onChange={(e) => set('displayName', e.target.value)} maxLength={100} autoComplete="nickname" />}
+          {(p) => (
+            <Input
+              {...p}
+              value={f.displayName}
+              onChange={(e) => set('displayName', e.target.value)}
+              maxLength={100}
+              autoComplete="nickname"
+            />
+          )}
         </Field>
         <Field label="Handle" error={touched ? errors.handle : null} hint="Your invite link uses it">
-          {(p) => <Input {...p} prefix="@" value={f.handle} onChange={(e) => set('handle', e.target.value.toLowerCase())} maxLength={30} spellCheck={false} />}
+          {(p) => (
+            <Input
+              {...p}
+              prefix="@"
+              value={f.handle}
+              onChange={(e) => set('handle', e.target.value.toLowerCase())}
+              maxLength={30}
+              spellCheck={false}
+            />
+          )}
         </Field>
         <Field label="Full legal name" optional hint="Shown on agreements">
-          {(p) => <Input {...p} value={f.legalName} onChange={(e) => set('legalName', e.target.value)} maxLength={100} autoComplete="name" />}
+          {(p) => (
+            <Input {...p} value={f.legalName} onChange={(e) => set('legalName', e.target.value)} maxLength={100} autoComplete="name" />
+          )}
         </Field>
         <Field label="Employment" optional>
           {(p) => (
@@ -92,10 +111,26 @@ function DetailsForm({ me, priv }: { me: MeDto; priv: PrivateProfileDto }) {
           )}
         </Field>
         <Field label="Monthly income" optional error={touched ? errors.monthlyIncome : null}>
-          {(p) => <Input {...p} prefix="₱" inputMode="decimal" value={f.monthlyIncome} onChange={(e) => set('monthlyIncome', e.target.value.replace(/[^\d.,]/g, ''))} />}
+          {(p) => (
+            <Input
+              {...p}
+              prefix="₱"
+              inputMode="decimal"
+              value={f.monthlyIncome}
+              onChange={(e) => set('monthlyIncome', e.target.value.replace(/[^\d.,]/g, ''))}
+            />
+          )}
         </Field>
         <Field label="Bank or e-wallet account" optional hint="Private: only you see it">
-          {(p) => <Input {...p} value={f.bankAccount} onChange={(e) => set('bankAccount', e.target.value)} maxLength={200} placeholder="GCash 0917 123 4567" />}
+          {(p) => (
+            <Input
+              {...p}
+              value={f.bankAccount}
+              onChange={(e) => set('bankAccount', e.target.value)}
+              maxLength={200}
+              placeholder="GCash 0917 123 4567"
+            />
+          )}
         </Field>
       </div>
       <div className="flex justify-end">
@@ -120,7 +155,10 @@ export function Profile() {
 
   return (
     <div className="space-y-6">
-      <PageHeader title="Profile" description="What you share here helps lenders decide. Only your name and track record are shown to them." />
+      <PageHeader
+        title="Profile"
+        description="What you share here helps lenders decide. Only your name and track record are shown to them."
+      />
 
       <div className="grid gap-6 lg:grid-cols-[1fr_20rem]">
         <div className="space-y-6">
@@ -130,12 +168,20 @@ export function Profile() {
           </Card>
 
           <Card>
-            <CardHeader title="Your data" description="Under the Data Privacy Act you can take a copy of your data or delete your account." />
+            <CardHeader
+              title="Your data"
+              description="Under the Data Privacy Act you can take a copy of your data or delete your account."
+            />
             <CardBody className="flex flex-wrap gap-2">
               <a href="/api/me/export" download className={buttonClass('secondary', 'md')}>
                 <Download className="size-4" /> Download my data
               </a>
-              <Button variant="ghost" className="text-bad hover:text-bad" onClick={() => setConfirmDelete(true)} icon={<Trash2 className="size-4" />}>
+              <Button
+                variant="ghost"
+                className="text-bad hover:text-bad"
+                onClick={() => setConfirmDelete(true)}
+                icon={<Trash2 className="size-4" />}
+              >
                 Delete my account
               </Button>
             </CardBody>
@@ -192,7 +238,9 @@ export function Profile() {
                   </div>
                 ))}
               </dl>
-              <p className="py-2 text-xs text-muted">Counts verified lenders you fully repaid a loan of ₱1,000 or more. The limit covers everything you have open.</p>
+              <p className="py-2 text-xs text-muted">
+                Counts verified lenders you fully repaid a loan of ₱1,000 or more. The limit covers everything you have open.
+              </p>
             </CardBody>
           </Card>
         </div>
@@ -204,7 +252,9 @@ export function Profile() {
         title="Delete your account?"
         body={
           <p>
-            Your contact details, private details and notifications are erased and you are signed out. Loans you took part in stay on record under the name “Deleted user”, because the other person relies on them. You cannot delete your account while a loan is still open.
+            Your contact details, private details and notifications are erased and you are signed out. Loans you took part in stay on record
+            under the name “Deleted user”, because the other person relies on them. You cannot delete your account while a loan is still
+            open.
           </p>
         }
         confirmLabel="Delete my account"

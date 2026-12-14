@@ -1,0 +1,11 @@
+node_modules
+**/node_modules
+**/dist
+**/.turbo
+.git
+.dfx
+.data
+.env
+.env.*
+screenshots
+apps/api/migrations
