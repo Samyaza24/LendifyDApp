@@ -4,7 +4,7 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['**/dist/**', '**/node_modules/**', '**/.turbo/**', 'packages/db/migrations/**', 'packages/api-client/src/schema.d.ts'] },
+  { ignores: ['**/dist/**', '**/node_modules/**', '**/.turbo/**', '.dfx/**', 'packages/db/migrations/**', 'apps/api/migrations/**'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
@@ -13,6 +13,12 @@ export default tseslint.config(
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
       '@typescript-eslint/no-non-null-assertion': 'off',
     },
+  },
+  {
+    // Plain scripts served as-is to the browser
+    files: ['apps/web/public/**/*.js'],
+    languageOptions: { globals: { ...globals.browser }, sourceType: 'script' },
+    rules: { 'no-var': 'off' },
   },
   {
     files: ['apps/web/**/*.{ts,tsx}'],

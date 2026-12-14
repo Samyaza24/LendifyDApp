@@ -3,19 +3,14 @@ import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  // `dfx deploy` writes canister ids to the repo root .env (CANISTER_ID_*, DFX_NETWORK)
-  envDir: '../..',
-  envPrefix: ['CANISTER_ID_', 'DFX_'],
   plugins: [react(), tailwindcss()],
   server: {
     port: 3000,
     strictPort: true,
-    // The replica does not answer CORS preflights, so the dev server relays its API
-    proxy: { '/api': { target: 'http://127.0.0.1:4943', changeOrigin: true } },
+    // Same origin for the browser, so the session cookie and CSRF check just work
+    proxy: { '/api': { target: 'http://localhost:4000', changeOrigin: false } },
   },
   build: {
-    sourcemap: false,
-    // The ICP SDK (agent, candid, auth) is most of the bundle and is needed on first load
-    chunkSizeWarningLimit: 700,
+    sourcemap: true,
   },
 });

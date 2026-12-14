@@ -2,7 +2,7 @@ import { AlertTriangle, Check, Copy } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { cx } from '../../lib/cx';
 import { initials } from '../../lib/format';
-import { errorMessage } from '../../lib/result';
+import { errorMessage } from '../../lib/api';
 import { Button } from './Button';
 
 export function PageHeader({ title, description, action }: { title: string; description?: ReactNode; action?: ReactNode }) {

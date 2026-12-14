@@ -1,123 +1,69 @@
-// Internet Identity session and the backend actor bound to it.
+// Who is signed in. The session lives in an httpOnly cookie the app never sees;
+// the app only knows the result of GET /api/me.
 
-import { AuthClient } from '@icp-sdk/auth/client';
-import { HttpAgent, type Identity } from '@icp-sdk/core/agent';
-import type { Principal } from '@icp-sdk/core/principal';
+import type { MeDto } from '@lendify/api/dto';
+import type { ContactBody } from '@lendify/domain';
+import { useQueryClient } from '@tanstack/react-query';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { createActor, type Lendify_backend } from '../bindings/lendify_backend';
-import { DEV_LOGIN_ENABLED, devIdentity, saveDevUser, savedDevUser } from './devIdentity';
-import { BACKEND_ID, HOST, IDENTITY_PROVIDER, IS_LOCAL } from './env';
+import { ApiError, SESSION_ENDED, api } from './api';
 
-export type Backend = Lendify_backend;
+type AuthState = { status: 'loading' } | { status: 'signed-out'; notice?: string } | { status: 'signed-in'; me: MeDto };
 
-const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
-/** Never trust a sign-in for longer than this */
-const SESSION_TTL_NS = 8n * 60n * 60n * 1_000_000_000n;
-const SESSION_CHECK_MS = 60 * 1000;
-
-type Session = { principal: Principal; backend: Backend };
-
-type AuthState =
-  | { status: 'loading' }
-  | { status: 'signed-out'; notice?: string }
-  | { status: 'signed-in'; session: Session };
+export interface Signup {
+  displayName: string;
+  acceptTerms: true;
+}
 
 type AuthContextValue = {
   state: AuthState;
-  signIn: () => Promise<void>;
-  /** Local development only: sign in as a fixed test user */
-  signInAsDevUser: (name: string) => Promise<void>;
+  requestCode: (contact: ContactBody) => Promise<void>;
+  /** Resolves to 'signup_required' when the code is right but this is a new person */
+  verify: (contact: ContactBody, code: string, signup?: Signup) => Promise<'ok' | 'signup_required'>;
   signOut: (notice?: string) => Promise<void>;
 };
-
-// One client per page, created before anyone can click "Sign in": the login
-// window must open inside the click, with no await in between, or browsers block it.
-let onIdle: () => void = () => {};
-let client: AuthClient | null = null;
-const clientReady = AuthClient.create({
-  idleOptions: { idleTimeout: IDLE_TIMEOUT_MS, disableDefaultIdleCallback: true, onIdle: () => onIdle() },
-}).then((c) => (client = c));
-
-async function sessionFor(identity: Identity): Promise<Session> {
-  // A local replica has its own root key. Never fetch it on mainnet.
-  const agent = await HttpAgent.create({ host: HOST, identity, shouldFetchRootKey: IS_LOCAL });
-  return { principal: identity.getPrincipal(), backend: createActor(BACKEND_ID, { agent }) };
-}
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<AuthState>({ status: 'loading' });
+  const queryClient = useQueryClient();
 
-  const signOut = useCallback(async (notice?: string) => {
-    if (import.meta.env.DEV) saveDevUser(null);
+  useEffect(() => {
+    api
+      .get<MeDto>('/me')
+      .then((me) => setState({ status: 'signed-in', me }))
+      .catch(() => setState({ status: 'signed-out' }));
+    const onEnded = () => {
+      queryClient.clear();
+      setState({ status: 'signed-out', notice: 'Your session ended. Please sign in again.' });
+    };
+    window.addEventListener(SESSION_ENDED, onEnded);
+    return () => window.removeEventListener(SESSION_ENDED, onEnded);
+  }, [queryClient]);
+
+  const requestCode = useCallback((contact: ContactBody) => api.post<void>('/auth/code', contact), []);
+
+  const verify = useCallback(async (contact: ContactBody, code: string, signup?: Signup) => {
     try {
-      await client?.logout();
-    } finally {
-      setState({ status: 'signed-out', notice });
+      const me = await api.post<MeDto>('/auth/verify', { contact, code, signup });
+      setState({ status: 'signed-in', me });
+      return 'ok' as const;
+    } catch (e) {
+      if (e instanceof ApiError && e.kind === 'signup_required') return 'signup_required' as const;
+      throw e;
     }
   }, []);
 
-  // Restore a previous session on load
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const c = await clientReady;
-        // `import.meta.env.DEV` at each use lets production builds drop the test-user code
-        const devUser = import.meta.env.DEV ? savedDevUser() : null;
-        const identity = devUser ? await devIdentity(devUser) : (await c.isAuthenticated()) ? c.getIdentity() : null;
-        const next: AuthState = identity ? { status: 'signed-in', session: await sessionFor(identity) } : { status: 'signed-out' };
-        if (!cancelled) setState(next);
-      } catch {
-        if (!cancelled) setState({ status: 'signed-out' });
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  // Sign out when idle, and when the delegation runs out
-  useEffect(() => {
-    if (state.status !== 'signed-in' || (import.meta.env.DEV && savedDevUser())) return;
-    onIdle = () => void signOut('You were signed out after 30 minutes without activity.');
-    const timer = setInterval(async () => {
-      if (client && !(await client.isAuthenticated())) void signOut('Your session expired. Please sign in again.');
-    }, SESSION_CHECK_MS);
-    return () => {
-      onIdle = () => {};
-      clearInterval(timer);
-    };
-  }, [state.status, signOut]);
-
-  const signIn = useCallback(
-    () =>
-      new Promise<void>((resolve, reject) => {
-        if (!client) return reject(new Error('Sign-in is still loading'));
-        const c = client;
-        void c.login({
-          identityProvider: IDENTITY_PROVIDER,
-          maxTimeToLive: SESSION_TTL_NS,
-          onSuccess: () =>
-            sessionFor(c.getIdentity()).then((session) => {
-              setState({ status: 'signed-in', session });
-              resolve();
-            }, reject),
-          onError: (err) => reject(new Error(err ?? 'Sign-in failed')),
-        });
-      }),
-    [],
+  const signOut = useCallback(
+    async (notice?: string) => {
+      await api.post('/auth/logout').catch(() => undefined);
+      queryClient.clear();
+      setState({ status: 'signed-out', notice });
+    },
+    [queryClient],
   );
 
-  const signInAsDevUser = useCallback(async (name: string) => {
-    if (!import.meta.env.DEV || !DEV_LOGIN_ENABLED) throw new Error('Test users exist only on the local dev server');
-    const session = await sessionFor(await devIdentity(name));
-    saveDevUser(name);
-    setState({ status: 'signed-in', session });
-  }, []);
-
-  const value = useMemo(() => ({ state, signIn, signInAsDevUser, signOut }), [state, signIn, signInAsDevUser, signOut]);
+  const value = useMemo(() => ({ state, requestCode, verify, signOut }), [state, requestCode, verify, signOut]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
@@ -127,9 +73,9 @@ export function useAuth(): AuthContextValue {
   return ctx;
 }
 
-/** The signed-in session. Only valid below the signed-in part of the tree. */
-export function useSession(): Session {
+/** The person signed in when the page loaded. Live values come from useMe(). */
+export function useSignedIn(): MeDto {
   const { state } = useAuth();
   if (state.status !== 'signed-in') throw new Error('Not signed in');
-  return state.session;
+  return state.me;
 }

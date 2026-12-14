@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { LoanStatus } from '../../bindings/lendify_backend';
+import type { LoanStatus } from '@lendify/domain';
 import { cx } from '../../lib/cx';
 import { STATUS, type Tone } from '../../lib/labels';
 

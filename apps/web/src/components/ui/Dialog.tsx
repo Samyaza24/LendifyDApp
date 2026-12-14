@@ -48,15 +48,21 @@ type ConfirmProps = {
   onConfirm: (reason: string) => void;
 };
 
-export function ConfirmDialog({ open, onClose, title, body, confirmLabel, danger, loading, reason, onConfirm }: ConfirmProps) {
+export function ConfirmDialog({ open, onClose, title, ...rest }: ConfirmProps) {
+  // The dialog only renders its content while open, so the form starts empty each time
+  return (
+    <Dialog open={open} onClose={onClose} title={title}>
+      <ConfirmForm onClose={onClose} {...rest} />
+    </Dialog>
+  );
+}
+
+function ConfirmForm({ onClose, body, confirmLabel, danger, loading, reason, onConfirm }: Omit<ConfirmProps, 'open' | 'title'>) {
   const [text, setText] = useState('');
-  useEffect(() => {
-    if (open) setText('');
-  }, [open]);
   const missing = reason?.required && !text.trim();
 
   return (
-    <Dialog open={open} onClose={onClose} title={title}>
+    <>
       <div className="space-y-4 text-sm text-muted">{body}</div>
       <form
         className="mt-4 space-y-4"
@@ -79,6 +85,6 @@ export function ConfirmDialog({ open, onClose, title, body, confirmLabel, danger
           </Button>
         </div>
       </form>
-    </Dialog>
+    </>
   );
 }

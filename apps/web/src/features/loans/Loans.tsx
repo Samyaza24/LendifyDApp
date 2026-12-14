@@ -1,28 +1,26 @@
 import { FileText, Send } from 'lucide-react';
 import { useSearchParams } from 'react-router';
-import { Viewer, type LoanSummary } from '../../bindings/lendify_backend';
-import { useMyLoans } from '../../api/hooks';
+import { useLoans, type LoanView } from '../../api/hooks';
 import { ButtonLink } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { EmptyState, ErrorState, PageHeader, Skeleton } from '../../components/ui/misc';
 import { cx } from '../../lib/cx';
-import { OPEN_STATUSES } from '../../lib/labels';
 import { LoanRow } from './LoanRow';
 
-const VIEWS = {
-  open: { label: 'Open', test: (l: LoanSummary) => OPEN_STATUSES.includes(l.status) },
-  borrowing: { label: 'Borrowing', test: (l: LoanSummary) => l.viewer === Viewer.Borrower },
-  lending: { label: 'Lending', test: (l: LoanSummary) => l.viewer === Viewer.Lender },
-  closed: { label: 'Closed', test: (l: LoanSummary) => !OPEN_STATUSES.includes(l.status) },
-} as const;
-
-type View = keyof typeof VIEWS;
+const VIEWS: { view: LoanView; label: string }[] = [
+  { view: 'open', label: 'Open' },
+  { view: 'borrowing', label: 'Borrowing' },
+  { view: 'lending', label: 'Lending' },
+  { view: 'closed', label: 'Closed' },
+];
 
 export function Loans() {
-  const loans = useMyLoans();
   const [params, setParams] = useSearchParams();
-  const view: View = (params.get('view') as View) in VIEWS ? (params.get('view') as View) : 'open';
-  const shown = (loans.data ?? []).filter(VIEWS[view].test);
+  const requested = params.get('view');
+  const view: LoanView = VIEWS.some((v) => v.view === requested) ? (requested as LoanView) : 'open';
+  const loans = useLoans(view);
+  const shown = loans.data?.items ?? [];
+  const label = VIEWS.find((v) => v.view === view)!.label;
 
   return (
     <div className="space-y-6">
@@ -37,15 +35,15 @@ export function Loans() {
       />
 
       <div role="tablist" aria-label="Filter loans" className="inline-flex rounded-lg border border-line bg-surface p-1">
-        {(Object.keys(VIEWS) as View[]).map((v) => (
+        {VIEWS.map((v) => (
           <button
-            key={v}
+            key={v.view}
             role="tab"
-            aria-selected={view === v}
-            onClick={() => setParams(v === 'open' ? {} : { view: v }, { replace: true })}
-            className={cx('rounded-md px-3 py-1.5 text-sm font-medium', view === v ? 'bg-accent-soft text-accent' : 'text-muted hover:text-fg')}
+            aria-selected={view === v.view}
+            onClick={() => setParams(v.view === 'open' ? {} : { view: v.view }, { replace: true })}
+            className={cx('rounded-md px-3 py-1.5 text-sm font-medium', view === v.view ? 'bg-accent-soft text-accent' : 'text-muted hover:text-fg')}
           >
-            {VIEWS[v].label}
+            {v.label}
           </button>
         ))}
       </div>
@@ -63,11 +61,11 @@ export function Loans() {
           ) : shown.length ? (
             <div className="divide-y divide-line">
               {shown.map((l) => (
-                <LoanRow key={l.id.toString()} loan={l} />
+                <LoanRow key={l.id} loan={l} />
               ))}
             </div>
           ) : (
-            <EmptyState icon={<FileText className="size-5" />} title={`No ${VIEWS[view].label.toLowerCase()} loans`} body="Loans you request or receive appear here." />
+            <EmptyState icon={<FileText className="size-5" />} title={`No ${label.toLowerCase()} loans`} body="Loans you request or receive appear here." />
           )}
         </Card>
       )}

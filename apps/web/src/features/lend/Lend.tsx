@@ -1,31 +1,28 @@
 import { HandCoins, Inbox } from 'lucide-react';
-import { LoanStatus, Viewer } from '../../bindings/lendify_backend';
-import { useMyLoans } from '../../api/hooks';
+import { useLoans, useMe } from '../../api/hooks';
+import { InviteCard } from '../../components/InviteCard';
 import { Card, CardBody, CardHeader } from '../../components/ui/Card';
-import { CopyButton, EmptyState, ErrorState, Mono, PageHeader, Skeleton } from '../../components/ui/misc';
-import { useSession } from '../../lib/auth';
+import { EmptyState, ErrorState, PageHeader, Skeleton } from '../../components/ui/misc';
 import { LoanRow } from '../loans/LoanRow';
 
 export function Lend() {
-  const loans = useMyLoans();
-  const { principal } = useSession();
-  const asLender = (loans.data ?? []).filter((l) => l.viewer === Viewer.Lender);
-  const requests = asLender.filter((l) => l.status === LoanStatus.Pending);
-  const active = asLender.filter((l) => [LoanStatus.Funded, LoanStatus.Active, LoanStatus.Incomplete].includes(l.status));
+  const loans = useLoans('lending');
+  const me = useMe().data;
+  const mine = loans.data?.items ?? [];
+  const requests = mine.filter((l) => l.status === 'pending');
+  const funding = mine.filter((l) => l.status === 'funded' || l.status === 'active' || l.status === 'overdue');
 
   return (
     <div className="space-y-6">
       <PageHeader title="Lend" description="Requests sent to you, and the loans you are funding." />
 
-      <Card>
-        <CardBody className="flex flex-col gap-3 sm:flex-row sm:items-center">
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-medium">Your lender ID</p>
-            <Mono className="mt-1 block bg-transparent px-0">{principal.toText()}</Mono>
-          </div>
-          <CopyButton text={principal.toText()} label="Copy ID" className="self-start border border-line sm:self-center" />
-        </CardBody>
-      </Card>
+      {me?.handle && (
+        <Card>
+          <CardBody>
+            <InviteCard handle={me.handle} />
+          </CardBody>
+        </Card>
+      )}
 
       {loans.error ? (
         <ErrorState error={loans.error} onRetry={() => loans.refetch()} />
@@ -40,20 +37,20 @@ export function Lend() {
             ) : requests.length ? (
               <div className="divide-y divide-line">
                 {requests.map((l) => (
-                  <LoanRow key={l.id.toString()} loan={l} />
+                  <LoanRow key={l.id} loan={l} />
                 ))}
               </div>
             ) : (
-              <EmptyState icon={<Inbox className="size-5" />} title="No requests right now" body="When someone sends a request to your lender ID, it appears here and you get a notification." />
+              <EmptyState icon={<Inbox className="size-5" />} title="No requests right now" body="When someone uses your invite link, their request appears here and you get a message." />
             )}
           </Card>
 
           <Card>
             <CardHeader title="Loans you are funding" />
-            {active.length ? (
+            {funding.length ? (
               <div className="divide-y divide-line">
-                {active.map((l) => (
-                  <LoanRow key={l.id.toString()} loan={l} />
+                {funding.map((l) => (
+                  <LoanRow key={l.id} loan={l} />
                 ))}
               </div>
             ) : (

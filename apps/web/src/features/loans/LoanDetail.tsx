@@ -1,18 +1,18 @@
-import { ArrowLeft, Gavel } from 'lucide-react';
+import type { LoanDetailDto } from '@lendify/api/dto';
+import { ArrowLeft, FileText, Gavel } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
-import { LoanStatus, Viewer, type LoanDetail } from '../../bindings/lendify_backend';
 import { useAction, useLoan } from '../../api/hooks';
 import { Badge, StatusBadge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Card, CardBody, CardHeader } from '../../components/ui/Card';
 import { ConfirmDialog } from '../../components/ui/Dialog';
 import { ErrorState, Progress, Skeleton, Stat } from '../../components/ui/misc';
-import { useSession } from '../../lib/auth';
+import { api } from '../../lib/api';
+import { useSignedIn } from '../../lib/auth';
 import { progress } from '../../lib/finance';
 import { daysUntil, formatDate, percent, peso } from '../../lib/format';
 import { COLLATERAL_KIND, COLLATERAL_STATE, STATUS } from '../../lib/labels';
-import { call } from '../../lib/result';
 import { ActionPanel } from './detail/ActionPanel';
 import { LogPayment } from './detail/LogPayment';
 import { Parties } from './detail/Parties';
@@ -28,31 +28,27 @@ function Term({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-function AmountsCard({ d }: { d: LoanDetail }) {
+function AmountsCard({ d }: { d: LoanDetailDto }) {
   const a = d.amounts;
   const { loan } = d;
-  const live = loan.status === LoanStatus.Active || loan.status === LoanStatus.Incomplete;
-  const days = loan.due_date ? daysUntil(loan.due_date) : null;
-
+  const live = loan.status === 'active' || loan.status === 'overdue';
+  const days = loan.dueAt ? daysUntil(loan.dueAt) : null;
+  const late = live && days !== null && days < 0;
   return (
     <Card>
       <CardBody className="space-y-5 py-5">
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-          <Stat label="Remaining" value={peso(a.remaining)} tone={loan.status === LoanStatus.Incomplete ? 'text-bad' : undefined} />
+          <Stat label="Remaining" value={peso(a.remaining)} tone={loan.status === 'overdue' ? 'text-bad' : undefined} />
           <Stat label="Confirmed paid" value={peso(a.confirmed)} />
-          <Stat label="Total due" value={peso(a.total_due)} hint={a.late_charge > 0n ? `incl. ${peso(a.late_charge)} late charge` : undefined} />
-          <Stat
-            label={live && days !== null && days < 0 ? 'Overdue by' : 'Due date'}
-            value={loan.due_date ? (live && days !== null && days < 0 ? `${-days} days` : formatDate(loan.due_date)) : 'After acceptance'}
-            tone={live && days !== null && days < 0 ? 'text-bad' : undefined}
-          />
+          <Stat label="Total due" value={peso(a.totalDue)} hint={a.lateCharge > 0 ? `incl. ${peso(a.lateCharge)} late charge` : undefined} />
+          <Stat label={late ? 'Overdue by' : 'Due date'} value={loan.dueAt ? (late ? `${-days!} days` : formatDate(loan.dueAt)) : 'After acceptance'} tone={late ? 'text-bad' : undefined} />
         </div>
-        {loan.accepted_at && (
+        {loan.acceptedAt && (
           <div className="space-y-1.5">
-            <Progress value={progress(a.confirmed, a.total_due)} label="Repaid" />
+            <Progress value={progress(a.confirmed, a.totalDue)} label="Repaid" />
             <p className="flex justify-between text-xs text-muted">
-              <span>{Math.floor(progress(a.confirmed, a.total_due))}% repaid</span>
-              {a.awaiting_confirmation > 0n && <span>{peso(a.awaiting_confirmation)} awaiting confirmation</span>}
+              <span>{Math.floor(progress(a.confirmed, a.totalDue))}% repaid</span>
+              {a.awaitingConfirmation > 0 && <span>{peso(a.awaitingConfirmation)} awaiting confirmation</span>}
             </p>
           </div>
         )}
@@ -61,21 +57,30 @@ function AmountsCard({ d }: { d: LoanDetail }) {
   );
 }
 
-function TermsCard({ d }: { d: LoanDetail }) {
+function TermsCard({ d }: { d: LoanDetailDto }) {
   const { loan, amounts } = d;
   const c = loan.collateral;
   return (
     <Card>
-      <CardHeader title="Terms" />
+      <CardHeader
+        title="Terms"
+        action={
+          loan.termsHash && (
+            <a href={`/api/loans/${loan.id}/agreement.pdf`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-sm text-info hover:underline">
+              <FileText className="size-4" /> Agreement
+            </a>
+          )
+        }
+      />
       <CardBody className="py-2">
         <dl className="divide-y divide-line">
           <Term label="Principal">{peso(loan.amount)}</Term>
           <Term label="Interest">
-            {percent(loan.rate_bp)} a year · {peso(amounts.interest)}
+            {percent(loan.rateBp)} a year · {peso(amounts.interest)}
           </Term>
-          <Term label="Term">{loan.duration_days} days</Term>
-          <Term label="Requested">{formatDate(loan.created_at)}</Term>
-          {loan.accepted_at && <Term label="Accepted">{formatDate(loan.accepted_at)}</Term>}
+          <Term label="Term">{loan.durationDays} days</Term>
+          <Term label="Requested">{formatDate(loan.createdAt)}</Term>
+          {loan.acceptedAt && <Term label="Accepted">{formatDate(loan.acceptedAt)}</Term>}
           {loan.purpose && <Term label="Purpose">{loan.purpose}</Term>}
           <Term label="Collateral">
             {c ? (
@@ -96,24 +101,24 @@ function TermsCard({ d }: { d: LoanDetail }) {
   );
 }
 
-function DefaultControls({ d }: { d: LoanDetail }) {
+function DefaultControls({ d }: { d: LoanDetailDto }) {
   const [open, setOpen] = useState<'default' | 'claim' | null>(null);
   const close = () => setOpen(null);
-  const id = d.loan.id;
-  const markDefault = useAction((b) => call(b.mark_defaulted(id)), { success: 'Loan marked as defaulted.', onSuccess: close });
-  const claim = useAction((b) => call(b.claim_collateral(id)), { success: 'Collateral claimed. The loan is now defaulted.', onSuccess: close });
-  if (!d.can_mark_defaulted && !d.can_claim_collateral) return null;
+  const url = `/loans/${d.loan.id}`;
+  const markDefault = useAction(() => api.post(`${url}/default`), { success: 'Loan marked as defaulted.', onSuccess: close });
+  const claim = useAction(() => api.post(`${url}/claim-collateral`), { success: 'Collateral claimed. The loan is now defaulted.', onSuccess: close });
+  if (!d.canMarkDefaulted && !d.canClaimCollateral) return null;
 
   return (
     <Card className="border-bad/30">
       <CardHeader title="Missed payment" description="The due date has passed with money still owed. These actions are permanent and lower the borrower’s score." />
       <CardBody className="flex flex-wrap gap-2">
-        {d.can_claim_collateral && (
+        {d.canClaimCollateral && (
           <Button variant="danger" onClick={() => setOpen('claim')} icon={<Gavel className="size-4" />}>
             Claim collateral
           </Button>
         )}
-        {d.can_mark_defaulted && (
+        {d.canMarkDefaulted && (
           <Button variant="secondary" onClick={() => setOpen('default')}>
             Mark as defaulted
           </Button>
@@ -144,15 +149,9 @@ function DefaultControls({ d }: { d: LoanDetail }) {
 }
 
 export function LoanDetailPage() {
-  const { id: idParam } = useParams();
-  const id = /^\d+$/.test(idParam ?? '') ? BigInt(idParam!) : null;
-  if (id === null) return <ErrorState error={new Error('Not a valid loan number')} />;
-  return <LoanDetailView id={id} />;
-}
-
-function LoanDetailView({ id }: { id: bigint }) {
+  const { id = '' } = useParams();
   const loan = useLoan(id);
-  const { principal } = useSession();
+  const me = useSignedIn();
 
   if (loan.isPending) {
     return (
@@ -167,9 +166,9 @@ function LoanDetailView({ id }: { id: bigint }) {
 
   const d = loan.data;
   const { viewer } = d;
-  const open = d.loan.status === LoanStatus.Active || d.loan.status === LoanStatus.Incomplete;
-  const counterparty = viewer === Viewer.Borrower ? d.lender : d.borrower;
-  const names = { [d.borrower.id.toText()]: d.borrower.display_name, [d.lender.id.toText()]: d.lender.display_name };
+  const open = d.loan.status === 'active' || d.loan.status === 'overdue';
+  const counterparty = viewer === 'borrower' ? d.lender : d.borrower;
+  const names = { [d.borrower.id]: d.borrower.displayName, [d.lender.id]: d.lender.displayName };
 
   return (
     <div className="space-y-6">
@@ -179,29 +178,34 @@ function LoanDetailView({ id }: { id: bigint }) {
         </Link>
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-2xl font-semibold tracking-tight">
-            {peso(d.loan.amount)} {viewer === Viewer.Borrower ? 'from' : viewer === Viewer.Lender ? 'to' : 'between'}{' '}
-            {viewer === Viewer.Owner ? `${d.borrower.display_name} and ${d.lender.display_name}` : counterparty.display_name}
+            {peso(d.loan.amount)} {viewer === 'borrower' ? 'from' : viewer === 'lender' ? 'to' : 'between'}{' '}
+            {viewer === 'admin' ? `${d.borrower.displayName} and ${d.lender.displayName}` : counterparty.displayName}
           </h1>
           <StatusBadge status={d.loan.status} />
         </div>
-        <p className="mt-1 text-sm text-muted">
-          Loan #{d.loan.id.toString()} · {STATUS[d.loan.status].hint}
-        </p>
+        <p className="mt-1 text-sm text-muted">{STATUS[d.loan.status].hint}</p>
       </div>
+
+      {d.hasOpenContest && (
+        <p className="flex gap-3 rounded-xl border border-warn/40 bg-warn-soft p-4 text-sm">
+          <Gavel className="mt-0.5 size-4 shrink-0 text-warn" />
+          <span>A rejected payment is being reviewed by an administrator. Until it is decided, this loan cannot be defaulted.</span>
+        </p>
+      )}
 
       <ActionPanel detail={d} />
       <AmountsCard d={d} />
 
       <div className="grid gap-6 lg:grid-cols-[1fr_20rem]">
         <div className="min-w-0 space-y-6">
-          {viewer === Viewer.Borrower && open && <LogPayment loanId={d.loan.id} amounts={d.amounts} />}
+          {viewer === 'borrower' && open && <LogPayment loanId={d.loan.id} amounts={d.amounts} />}
           {(d.loan.repayments.length > 0 || open) && <Repayments loan={d.loan} viewer={viewer} open={open} />}
           <DefaultControls d={d} />
-          <Timeline loan={d.loan} canNote={viewer !== Viewer.Owner} names={names} />
+          <Timeline loan={d.loan} canNote={viewer !== 'admin'} names={names} />
         </div>
         <div className="space-y-6">
           <TermsCard d={d} />
-          <Parties borrower={d.borrower} lender={d.lender} me={principal.toText()} />
+          <Parties borrower={d.borrower} lender={d.lender} me={me.id} />
         </div>
       </div>
     </div>

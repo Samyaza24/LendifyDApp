@@ -39,3 +39,7 @@ coverage/
 
 # copied from packages/db by the API build
 apps/api/migrations/
+
+# any local env file; only the example is committed
+.env.*
+!.env.example

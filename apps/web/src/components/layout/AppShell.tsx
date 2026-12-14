@@ -1,11 +1,10 @@
 import { Bell, HandCoins, Home, LayoutList, LogOut, Moon, Send, ShieldCheck, Sun, UserRound } from 'lucide-react';
 import { useState, type ComponentType } from 'react';
 import { Link, NavLink, Outlet } from 'react-router';
-import { NextAction } from '../../bindings/lendify_backend';
-import { useMe, useMyLoans } from '../../api/hooks';
-import { useAuth, useSession } from '../../lib/auth';
+import { useLoans, useMe } from '../../api/hooks';
+import { useAuth, useSignedIn } from '../../lib/auth';
 import { cx } from '../../lib/cx';
-import { shortPrincipal } from '../../lib/format';
+import { inviteLink } from '../../lib/format';
 import { useTheme } from '../../lib/theme';
 import { ConfirmDialog } from '../ui/Dialog';
 import { CopyButton } from '../ui/misc';
@@ -15,9 +14,9 @@ type NavItem = { to: string; label: string; icon: ComponentType<{ className?: st
 
 function useNavItems(): NavItem[] {
   const me = useMe().data;
-  const loans = useMyLoans().data ?? [];
-  const toRespond = loans.filter((l) => l.next_action === NextAction.Respond).length;
-  const otherActions = loans.filter((l) => l.next_action && l.next_action !== NextAction.Respond).length;
+  const loans = useLoans('open').data?.items ?? [];
+  const toRespond = loans.filter((l) => l.nextAction === 'respond').length;
+  const otherActions = loans.filter((l) => l.nextAction && l.nextAction !== 'respond').length;
   const items: NavItem[] = [
     { to: '/', label: 'Home', icon: Home, end: true },
     { to: '/borrow', label: 'Borrow', icon: Send },
@@ -25,7 +24,7 @@ function useNavItems(): NavItem[] {
     { to: '/loans', label: 'Loans', icon: LayoutList, badge: otherActions },
     { to: '/profile', label: 'Profile', icon: UserRound },
   ];
-  if (me?.is_owner) items.push({ to: '/admin', label: 'Admin', icon: ShieldCheck });
+  if (me && me.role !== 'user') items.push({ to: '/admin', label: 'Admin', icon: ShieldCheck });
   return items;
 }
 
@@ -40,13 +39,12 @@ function CountBadge({ n, className }: { n?: number; className?: string }) {
 
 export function AppShell() {
   const items = useNavItems();
-  const { principal } = useSession();
+  const signedIn = useSignedIn();
   const { signOut } = useAuth();
   const { dark, toggle } = useTheme();
-  const me = useMe().data;
+  const me = useMe().data ?? signedIn;
   const [confirmSignOut, setConfirmSignOut] = useState(false);
-  const name = me?.user?.display_name;
-  const principalText = principal.toText();
+  const name = me.displayName;
 
   return (
     <div className="min-h-dvh md:flex">
@@ -75,13 +73,13 @@ export function AppShell() {
           ))}
         </nav>
         <div className="border-t border-line px-3 pt-4">
-          <p className="truncate text-sm font-medium">{name ?? 'Your account'}</p>
-          <div className="mt-1 flex items-center justify-between gap-2">
-            <span className="truncate font-mono text-xs text-muted" title={principalText}>
-              {shortPrincipal(principalText)}
-            </span>
-            <CopyButton text={principalText} label="Copy ID" className="-mr-2" />
-          </div>
+          <p className="truncate text-sm font-medium">{name}</p>
+          {me.handle && (
+            <div className="mt-1 flex items-center justify-between gap-2">
+              <span className="truncate text-xs text-muted">@{me.handle}</span>
+              <CopyButton text={inviteLink(me.handle)} label="Invite link" className="-mr-2" />
+            </div>
+          )}
           <button onClick={() => setConfirmSignOut(true)} className="mt-3 flex items-center gap-2 text-sm text-muted hover:text-fg">
             <LogOut className="size-4" /> Sign out
           </button>
@@ -102,10 +100,10 @@ export function AppShell() {
             <NavLink
               to="/notifications"
               className={({ isActive }) => cx('relative rounded-lg p-2 hover:bg-surface-muted hover:text-fg', isActive ? 'text-accent' : 'text-muted')}
-              aria-label={`Notifications${me?.unread_notifications ? `, ${me.unread_notifications} unread` : ''}`}
+              aria-label={`Notifications${me.unreadNotifications ? `, ${me.unreadNotifications} unread` : ''}`}
             >
               <Bell className="size-5" />
-              <CountBadge n={me?.unread_notifications} className="absolute -top-0.5 -right-0.5" />
+              <CountBadge n={me.unreadNotifications} className="absolute -top-0.5 -right-0.5" />
             </NavLink>
             <button onClick={() => setConfirmSignOut(true)} className="rounded-lg p-2 text-muted hover:bg-surface-muted hover:text-fg md:hidden" aria-label="Sign out">
               <LogOut className="size-5" />

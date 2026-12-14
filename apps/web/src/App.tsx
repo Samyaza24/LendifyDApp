@@ -1,12 +1,12 @@
-import { useQueryClient } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
-import { useEffect } from 'react';
-import { Navigate, Route, Routes } from 'react-router';
+import { Navigate, Route, Routes, useLocation } from 'react-router';
 import { AppShell } from './components/layout/AppShell';
 import { Admin } from './features/admin/Admin';
 import { SignIn } from './features/auth/SignIn';
 import { RequestLoan } from './features/borrow/RequestLoan';
 import { Dashboard } from './features/dashboard/Dashboard';
+import { Invite } from './features/invite/Invite';
+import { Privacy, Terms } from './features/legal/Legal';
 import { Lend } from './features/lend/Lend';
 import { LoanDetailPage } from './features/loans/LoanDetail';
 import { Loans } from './features/loans/Loans';
@@ -16,12 +16,7 @@ import { useAuth } from './lib/auth';
 
 export function App() {
   const { state } = useAuth();
-  const queryClient = useQueryClient();
-
-  // Nothing cached for one account may be shown to the next
-  useEffect(() => {
-    if (state.status === 'signed-out') queryClient.clear();
-  }, [state.status, queryClient]);
+  const location = useLocation();
 
   if (state.status === 'loading') {
     return (
@@ -30,21 +25,30 @@ export function App() {
       </div>
     );
   }
-  if (state.status === 'signed-out') return <SignIn notice={state.notice} />;
 
   return (
     <Routes>
-      <Route element={<AppShell />}>
-        <Route index element={<Dashboard />} />
-        <Route path="borrow" element={<RequestLoan />} />
-        <Route path="lend" element={<Lend />} />
-        <Route path="loans" element={<Loans />} />
-        <Route path="loans/:id" element={<LoanDetailPage />} />
-        <Route path="profile" element={<Profile />} />
-        <Route path="notifications" element={<Notifications />} />
-        <Route path="admin" element={<Admin />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Route>
+      {/* Readable without an account */}
+      <Route path="privacy" element={<Privacy />} />
+      <Route path="terms" element={<Terms />} />
+
+      {state.status === 'signed-out' ? (
+        // Any other address shows sign-in, then returns there
+        <Route path="*" element={<SignIn notice={state.notice} returnTo={location.pathname + location.search} />} />
+      ) : (
+        <Route element={<AppShell />}>
+          <Route index element={<Dashboard />} />
+          <Route path="borrow" element={<RequestLoan />} />
+          <Route path="lend" element={<Lend />} />
+          <Route path="loans" element={<Loans />} />
+          <Route path="loans/:id" element={<LoanDetailPage />} />
+          <Route path="u/:handle" element={<Invite />} />
+          <Route path="profile" element={<Profile />} />
+          <Route path="notifications" element={<Notifications />} />
+          <Route path="admin" element={<Admin />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Route>
+      )}
     </Routes>
   );
 }

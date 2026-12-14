@@ -1,23 +1,20 @@
-import { Principal } from '@icp-sdk/core/principal';
+import type { PublicProfileDto } from '@lendify/api/dto';
+import { COLLATERAL_KINDS, MAX_LOAN, MIN_LOAN, type CollateralKind, type LoanRequestBody } from '@lendify/domain';
 import { AlertTriangle, ArrowLeft, ArrowRight, BadgeCheck, Check, Loader2, Send } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import { useNavigate } from 'react-router';
-import { CollateralKind, type LoanRequestInput } from '../../bindings/lendify_backend';
+import { useNavigate, useSearchParams } from 'react-router';
 import { useAction, useMe, usePublicProfile } from '../../api/hooks';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Card, CardBody } from '../../components/ui/Card';
 import { Field, Input, Select, Textarea } from '../../components/ui/Field';
 import { Avatar, PageHeader } from '../../components/ui/misc';
-import { useSession } from '../../lib/auth';
+import { api } from '../../lib/api';
 import { cx } from '../../lib/cx';
 import { interest } from '../../lib/finance';
-import { formatDate, percent, peso, shortPrincipal } from '../../lib/format';
+import { formatDate, parsePeso, percent, peso } from '../../lib/format';
 import { COLLATERAL_KIND } from '../../lib/labels';
-import { call } from '../../lib/result';
 
-const MIN = 100;
-const MAX = 10_000_000;
 const DURATIONS = [15, 30, 60, 90, 180];
 
 type Form = {
@@ -32,17 +29,8 @@ type Form = {
   value: string;
 };
 
-const initial: Form = { lender: '', amount: '', rate: '10', days: '30', purpose: '', secured: true, kind: CollateralKind.Vehicle, description: '', value: '' };
-
-function parsePrincipal(text: string): Principal | null {
-  try {
-    return text.trim() ? Principal.fromText(text.trim()) : null;
-  } catch {
-    return null;
-  }
-}
-
 const toInt = (s: string) => (/^\d+$/.test(s.trim()) ? Number(s.trim()) : NaN);
+const cleanHandle = (s: string) => s.trim().replace(/^@/, '').replace(/^.*\/u\//, '').toLowerCase();
 
 function Steps({ step }: { step: number }) {
   const labels = ['Lender', 'Terms', 'Review'];
@@ -77,63 +65,77 @@ function Row({ label, value, strong }: { label: string; value: ReactNode; strong
 
 export function RequestLoan() {
   const navigate = useNavigate();
-  const { principal } = useSession();
+  const [params] = useSearchParams();
   const me = useMe().data;
-  const [step, setStep] = useState(0);
-  const [f, setF] = useState<Form>(initial);
+  const invited = params.get('lender');
+  const [step, setStep] = useState(invited ? 1 : 0);
+  const [f, setF] = useState<Form>({
+    lender: invited ?? '',
+    amount: '',
+    rate: '10',
+    days: '30',
+    purpose: '',
+    secured: true,
+    kind: 'vehicle',
+    description: '',
+    value: '',
+  });
   const [touched, setTouched] = useState(false);
+  // "If accepted today" previews count from when the page opened
+  const [openedAt] = useState(() => Date.now());
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((prev) => ({ ...prev, [k]: v }));
 
-  const lender = parsePrincipal(f.lender);
-  const lenderError = !f.lender.trim()
-    ? 'Enter the lender’s ID'
-    : !lender
-      ? 'That is not a valid principal ID'
-      : lender.toText() === principal.toText()
-        ? 'You cannot borrow from yourself'
+  const handle = cleanHandle(f.lender);
+  const profile = usePublicProfile(handle.length >= 3 ? handle : null);
+  const lenderError = !handle
+    ? 'Enter the lender’s handle or paste their invite link'
+    : handle === me?.handle
+      ? 'You cannot borrow from yourself'
+      : profile.isError
+        ? 'Nobody on Lendify uses that handle'
         : null;
-  const profile = usePublicProfile(lender && !lenderError ? lender.toText() : null);
 
   const limit = me?.limit;
-  const mustSecure = limit?.requires_collateral ?? true;
+  const mustSecure = limit?.requiresCollateral ?? true;
   const secured = mustSecure || f.secured;
-  const amount = toInt(f.amount);
+  const amount = parsePeso(f.amount);
   const days = toInt(f.days);
   const rateBp = Math.round(Number(f.rate) * 100);
-  const collateralValue = toInt(f.value);
+  const collateralValue = parsePeso(f.value);
 
   const errors = {
-    amount: Number.isNaN(amount) || amount < MIN || amount > MAX
-      ? `Enter a whole amount from ${peso(MIN)} to ${peso(MAX)}`
-      : limit && BigInt(amount) > limit.available
-        ? `Your available limit is ${peso(limit.available)}`
-        : null,
+    amount:
+      amount === null || amount < MIN_LOAN || amount > MAX_LOAN
+        ? `Enter an amount from ${peso(MIN_LOAN)} to ${peso(MAX_LOAN)}`
+        : limit && amount > limit.available
+          ? `Your available limit is ${peso(limit.available)}`
+          : null,
     rate: f.rate.trim() === '' || Number.isNaN(rateBp) || rateBp < 0 || rateBp > 10_000 ? 'Enter a rate from 0% to 100%' : null,
     days: Number.isNaN(days) || days < 1 || days > 3650 ? 'Enter 1 to 3,650 days' : null,
     description: secured && !f.description.trim() ? 'Describe the collateral, e.g. “2019 Honda Click 125”' : null,
-    value: secured && (Number.isNaN(collateralValue) || collateralValue <= 0) ? 'Enter its estimated value' : null,
+    value: secured && (collateralValue === null || collateralValue <= 0) ? 'Enter its estimated value' : null,
   };
   const termsValid = Object.values(errors).every((e) => e === null) && !limit?.blocked;
+  const interestDue = amount !== null && !errors.amount && !errors.rate && !errors.days ? interest(amount, rateBp, days) : null;
+  const dueIfAcceptedToday = !errors.days ? openedAt + days * 86_400_000 : null;
 
-  const interestDue = !errors.amount && !errors.rate && !errors.days ? interest(BigInt(amount), rateBp, days) : null;
-  const dueIfAcceptedToday = !errors.days ? BigInt(Date.now() + days * 86_400_000) * 1_000_000n : null;
-
-  const send = useAction(
-    async (backend, input: LoanRequestInput) => call(backend.request_loan(input)),
-    { success: 'Request sent. The lender has been notified.', onSuccess: (id) => navigate(`/loans/${id}`) },
-  );
+  const send = useAction((body: LoanRequestBody) => api.post<{ id: string }>('/loans', body), {
+    success: 'Request sent. The lender has been notified.',
+    onSuccess: ({ id }) => navigate(`/loans/${id}`),
+  });
 
   const submit = () =>
     send.mutate({
-      lender: lender!,
-      amount: BigInt(amount),
-      rate_bp: rateBp,
-      duration_days: days,
+      lenderHandle: handle,
+      amount: amount!,
+      rateBp,
+      durationDays: days,
       purpose: f.purpose.trim(),
-      collateral: secured ? { kind: f.kind, description: f.description.trim(), value: BigInt(collateralValue) } : undefined,
+      collateral: secured ? { kind: f.kind, description: f.description.trim(), value: collateralValue! } : null,
     });
 
   const show = (e: string | null) => (touched ? e : null);
+  const lenderName = profile.data ? (profile.data.legalName ?? profile.data.displayName) : `@${handle}`;
 
   return (
     <div className="mx-auto max-w-2xl">
@@ -149,38 +151,20 @@ export function RequestLoan() {
       {step === 0 && (
         <Card>
           <CardBody className="space-y-5 py-6">
-            <Field label="Lender’s ID" hint="Ask your lender to copy it from their Lendify home or profile page." error={show(lenderError)}>
-              {(p) => (
-                <Input {...p} value={f.lender} onChange={(e) => set('lender', e.target.value)} placeholder="xxxxx-xxxxx-xxxxx-…-cai" className="font-mono" autoComplete="off" spellCheck={false} />
-              )}
+            <Field label="Lender" hint="Their @handle, or the invite link they shared with you." error={show(lenderError)}>
+              {(p) => <Input {...p} value={f.lender} onChange={(e) => set('lender', e.target.value)} placeholder="@maria_santos" autoComplete="off" spellCheck={false} />}
             </Field>
-
             {profile.isFetching && (
               <p className="flex items-center gap-2 text-sm text-muted">
                 <Loader2 className="size-4 animate-spin" /> Looking up this lender…
               </p>
             )}
-            {profile.data && (
-              <div className="flex items-center gap-3 rounded-lg border border-line p-3">
-                <Avatar name={profile.data.display_name} />
-                <div className="min-w-0 flex-1">
-                  <p className="flex items-center gap-1.5 truncate font-medium">
-                    {profile.data.full_name ?? profile.data.display_name}
-                    {profile.data.verified && <BadgeCheck className="size-4 text-accent" aria-label="Verified" />}
-                  </p>
-                  <p className="text-xs text-muted">
-                    {profile.data.member_since ? `Member since ${formatDate(profile.data.member_since)}` : 'Not on Lendify yet: they will see your request when they sign in.'}
-                  </p>
-                </div>
-                {profile.data.stats.active_as_lender > 0 && <Badge tone="info">{profile.data.stats.active_as_lender} active loans</Badge>}
-              </div>
-            )}
-
+            {profile.data && <LenderCard p={profile.data} />}
             <div className="flex justify-end">
               <Button
                 onClick={() => {
                   setTouched(true);
-                  if (!lenderError) {
+                  if (!lenderError && profile.data) {
                     setTouched(false);
                     setStep(1);
                   }
@@ -197,10 +181,10 @@ export function RequestLoan() {
         <div className="grid gap-6 md:grid-cols-[1fr_16rem]">
           <Card>
             <CardBody className="space-y-5 py-6">
+              {profile.data && <LenderCard p={profile.data} compact onChange={() => setStep(0)} />}
               <Field label="Amount" error={show(errors.amount)} hint={limit && `Up to ${peso(limit.available)} available`}>
-                {(p) => <Input {...p} prefix="₱" inputMode="numeric" value={f.amount} onChange={(e) => set('amount', e.target.value.replace(/[^\d]/g, ''))} placeholder="5,000" />}
+                {(p) => <Input {...p} prefix="₱" inputMode="decimal" value={f.amount} onChange={(e) => set('amount', e.target.value.replace(/[^\d.,]/g, ''))} placeholder="5,000" />}
               </Field>
-
               <div className="grid grid-cols-2 gap-4">
                 <Field label="Interest per year" error={show(errors.rate)}>
                   {(p) => (
@@ -226,15 +210,13 @@ export function RequestLoan() {
                   </button>
                 ))}
               </div>
-
               <Field label="What is it for?" optional>
                 {(p) => <Textarea {...p} value={f.purpose} onChange={(e) => set('purpose', e.target.value)} maxLength={500} placeholder="e.g. Store inventory for the holidays" />}
               </Field>
-
               <fieldset className="space-y-4 rounded-lg border border-line p-4">
                 <legend className="px-1 text-sm font-medium">Collateral</legend>
                 {mustSecure ? (
-                  <p className="text-xs text-muted">Required until the administrator verifies your identity.</p>
+                  <p className="text-xs text-muted">Required until an administrator verifies your identity.</p>
                 ) : (
                   <label className="flex items-center gap-2 text-sm">
                     <input type="checkbox" checked={f.secured} onChange={(e) => set('secured', e.target.checked)} className="size-4 accent-[var(--accent)]" />
@@ -247,7 +229,7 @@ export function RequestLoan() {
                       <Field label="Type">
                         {(p) => (
                           <Select {...p} value={f.kind} onChange={(e) => set('kind', e.target.value as CollateralKind)}>
-                            {Object.values(CollateralKind).map((k) => (
+                            {COLLATERAL_KINDS.map((k) => (
                               <option key={k} value={k}>
                                 {COLLATERAL_KIND[k]}
                               </option>
@@ -256,7 +238,7 @@ export function RequestLoan() {
                         )}
                       </Field>
                       <Field label="Estimated value" error={show(errors.value)}>
-                        {(p) => <Input {...p} prefix="₱" inputMode="numeric" value={f.value} onChange={(e) => set('value', e.target.value.replace(/[^\d]/g, ''))} />}
+                        {(p) => <Input {...p} prefix="₱" inputMode="decimal" value={f.value} onChange={(e) => set('value', e.target.value.replace(/[^\d.,]/g, ''))} />}
                       </Field>
                     </div>
                     <Field label="Description" error={show(errors.description)}>
@@ -272,9 +254,9 @@ export function RequestLoan() {
           <Card className="h-fit md:sticky md:top-20">
             <CardBody>
               <p className="mb-2 text-sm font-medium">Cost if accepted today</p>
-              <Row label="Principal" value={errors.amount ? '—' : peso(amount)} />
+              <Row label="Principal" value={errors.amount || amount === null ? '—' : peso(amount)} />
               <Row label={`Interest (${errors.rate ? '—' : percent(rateBp)})`} value={interestDue === null ? '—' : peso(interestDue)} />
-              <Row label="You repay" value={interestDue === null ? '—' : peso(BigInt(amount) + interestDue)} strong />
+              <Row label="You repay" value={interestDue === null ? '—' : peso(amount! + interestDue)} strong />
               <Row label="Due" value={dueIfAcceptedToday ? formatDate(dueIfAcceptedToday) : '—'} />
               <p className="mt-3 text-xs text-muted">Late payments add the loan rate + 5% a year, per day overdue.</p>
             </CardBody>
@@ -296,16 +278,16 @@ export function RequestLoan() {
         </div>
       )}
 
-      {step === 2 && interestDue !== null && (
+      {step === 2 && interestDue !== null && amount !== null && (
         <Card>
           <CardBody className="space-y-1 py-6">
-            <Row label="Lender" value={profile.data?.full_name ?? profile.data?.display_name ?? shortPrincipal(f.lender)} />
+            <Row label="Lender" value={lenderName} />
             <Row label="Amount" value={peso(amount)} />
             <Row label="Interest" value={`${percent(rateBp)} a year · ${peso(interestDue)}`} />
             <Row label="Term" value={`${days} days`} />
             {f.purpose.trim() && <Row label="Purpose" value={f.purpose.trim()} />}
-            <Row label="Collateral" value={secured ? `${COLLATERAL_KIND[f.kind]} · ${peso(collateralValue)}` : 'None'} />
-            <Row label="Total to repay" value={peso(BigInt(amount) + interestDue)} strong />
+            <Row label="Collateral" value={secured && collateralValue !== null ? `${COLLATERAL_KIND[f.kind]} · ${peso(collateralValue)}` : 'None'} />
+            <Row label="Total to repay" value={peso(amount + interestDue)} strong />
             <p className="pt-3 text-xs text-muted">
               The term starts when the lender accepts. You will both review and sign the final agreement before the loan is active. You can withdraw the request until then.
             </p>
@@ -319,6 +301,30 @@ export function RequestLoan() {
             </div>
           </CardBody>
         </Card>
+      )}
+    </div>
+  );
+}
+
+function LenderCard({ p, compact, onChange }: { p: PublicProfileDto; compact?: boolean; onChange?: () => void }) {
+  return (
+    <div className="flex items-center gap-3 rounded-lg border border-line p-3">
+      <Avatar name={p.displayName} />
+      <div className="min-w-0 flex-1">
+        <p className="flex items-center gap-1.5 truncate font-medium">
+          {p.legalName ?? p.displayName}
+          {p.verified && <BadgeCheck className="size-4 text-accent" aria-label="Verified" />}
+        </p>
+        <p className="text-xs text-muted">
+          @{p.handle} · member since {formatDate(p.memberSince)}
+        </p>
+      </div>
+      {compact ? (
+        <Button size="sm" variant="ghost" onClick={onChange}>
+          Change
+        </Button>
+      ) : (
+        p.record.activeAsLender > 0 && <Badge tone="info">{p.record.activeAsLender} loans funding</Badge>
       )}
     </div>
   );

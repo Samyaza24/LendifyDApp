@@ -11,7 +11,9 @@
     "node": ">=22"
   },
   "scripts": {
-    "dev": "turbo run dev --parallel",
+    "setup:env": "node scripts/setup-env.mjs",
+    "services": "docker compose -f infra/docker-compose.yml up -d --wait",
+    "dev": "turbo run dev dev:worker --parallel",
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",

@@ -1,58 +1,61 @@
-import { Fingerprint, Paperclip } from 'lucide-react';
+import type { UploadDto } from '@lendify/api/dto';
+import type { Amounts } from '@lendify/domain';
+import { Fingerprint, Loader2, Paperclip, X } from 'lucide-react';
 import { useState } from 'react';
-import type { Amounts } from '../../../bindings/lendify_backend';
 import { useAction } from '../../../api/hooks';
 import { Button } from '../../../components/ui/Button';
 import { Card, CardBody, CardHeader } from '../../../components/ui/Card';
 import { Field, Input, Select, Textarea } from '../../../components/ui/Field';
 import { Mono } from '../../../components/ui/misc';
-import { peso } from '../../../lib/format';
+import { useToast } from '../../../components/ui/Toast';
+import { api, errorMessage } from '../../../lib/api';
+import { parsePeso, peso } from '../../../lib/format';
 import { PAYMENT_METHODS } from '../../../lib/labels';
-import { call } from '../../../lib/result';
 
-async function sha256Hex(file: File): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
+const ACCEPT = 'image/jpeg,image/png,image/webp,application/pdf';
 
-export function LogPayment({ loanId, amounts }: { loanId: bigint; amounts: Amounts }) {
-  // What can still be logged: unconfirmed payments already count against the balance
-  const room = amounts.remaining > amounts.awaiting_confirmation ? amounts.remaining - amounts.awaiting_confirmation : 0n;
+export function LogPayment({ loanId, amounts }: { loanId: string; amounts: Amounts }) {
+  // Unconfirmed payments already count against the balance
+  const room = Math.max(0, amounts.remaining - amounts.awaitingConfirmation);
+  const toast = useToast();
   const [amount, setAmount] = useState('');
-  const [method, setMethod] = useState(PAYMENT_METHODS[0]);
-  const [url, setUrl] = useState('');
+  const [method, setMethod] = useState(PAYMENT_METHODS[0]!);
   const [note, setNote] = useState('');
-  const [file, setFile] = useState<{ name: string; hash: string } | null>(null);
+  const [receipt, setReceipt] = useState<(UploadDto & { name: string }) | null>(null);
+  const [uploading, setUploading] = useState(false);
   const [touched, setTouched] = useState(false);
 
-  const value = /^\d+$/.test(amount) ? BigInt(amount) : null;
-  const amountError = value === null || value === 0n ? 'Enter the amount you paid' : value > room ? `At most ${peso(room)} can be logged right now` : null;
-  const urlError = url && !/^https:\/\/\S+$/.test(url.trim()) ? 'Use an https:// link' : null;
+  const value = parsePeso(amount);
+  const amountError = value === null || value === 0 ? 'Enter the amount you paid' : value > room ? `At most ${peso(room)} can be logged right now` : null;
 
-  const log = useAction(
-    (b, _: void) =>
-      call(
-        b.log_repayment(loanId, {
-          amount: value!,
-          method,
-          evidence_url: url.trim() || undefined,
-          evidence_fingerprint: file?.hash,
-          note: note.trim(),
-        }),
-      ),
-    {
-      success: 'Payment logged. Your lender has been asked to confirm it.',
-      onSuccess: () => {
-        setAmount('');
-        setUrl('');
-        setNote('');
-        setFile(null);
-        setTouched(false);
-      },
+  const log = useAction(() => api.post(`/loans/${loanId}/repayments`, { amount: value, method, note: note.trim(), receiptKey: receipt?.key ?? null }), {
+    success: 'Payment logged. Your lender has been asked to confirm it.',
+    onSuccess: () => {
+      setAmount('');
+      setNote('');
+      setReceipt(null);
+      setTouched(false);
     },
-  );
+  });
 
-  if (room === 0n) {
+  const upload = async (file: File | undefined) => {
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      toast.show({ tone: 'bad', message: 'Receipts must be 5 MB or smaller.' });
+      return;
+    }
+    setUploading(true);
+    try {
+      const up = await api.upload<UploadDto>(`/loans/${loanId}/receipts`, file);
+      setReceipt({ ...up, name: file.name });
+    } catch (e) {
+      toast.show({ tone: 'bad', message: errorMessage(e) });
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  if (room === 0) {
     return (
       <Card>
         <CardHeader title="Log a payment" />
@@ -72,12 +75,12 @@ export function LogPayment({ loanId, amounts }: { loanId: bigint; amounts: Amoun
           onSubmit={(e) => {
             e.preventDefault();
             setTouched(true);
-            if (!amountError && !urlError) log.mutate();
+            if (!amountError && !uploading) log.mutate(undefined);
           }}
         >
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Amount paid" error={touched ? amountError : null}>
-              {(p) => <Input {...p} prefix="₱" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^\d]/g, ''))} />}
+              {(p) => <Input {...p} prefix="₱" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^\d.,]/g, ''))} />}
             </Field>
             <Field label="How you paid">
               {(p) => (
@@ -90,35 +93,36 @@ export function LogPayment({ loanId, amounts }: { loanId: bigint; amounts: Amoun
             </Field>
           </div>
           <div className="-mt-2 flex flex-wrap gap-2">
-            <button type="button" onClick={() => setAmount(room.toString())} className="rounded-full border border-line px-3 py-1 text-xs text-muted hover:text-fg">
+            <button type="button" onClick={() => setAmount((room / 100).toFixed(2))} className="rounded-full border border-line px-3 py-1 text-xs text-muted hover:text-fg">
               Pay remaining {peso(room)}
             </button>
           </div>
 
-          <Field label="Receipt link" optional error={urlError} hint="A link your lender can open, e.g. a shared photo of the transfer.">
-            {(p) => <Input {...p} type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://" />}
-          </Field>
-
           <div className="space-y-1.5">
-            <p className="text-sm font-medium">Receipt file</p>
-            <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-dashed border-line px-3 py-2.5 text-sm text-muted hover:border-accent hover:text-fg">
-              <Paperclip className="size-4" />
-              {file ? file.name : 'Attach a fingerprint of a receipt file'}
-              <input
-                type="file"
-                className="sr-only"
-                onChange={async (e) => {
-                  const f = e.target.files?.[0];
-                  setFile(f ? { name: f.name, hash: await sha256Hex(f) } : null);
-                }}
-              />
-            </label>
-            {file ? (
+            <p className="flex items-baseline justify-between text-sm font-medium">
+              Receipt <span className="text-xs font-normal text-muted">Optional</span>
+            </p>
+            {receipt ? (
+              <div className="flex items-center gap-2 rounded-lg border border-line px-3 py-2.5 text-sm">
+                <Paperclip className="size-4 text-muted" />
+                <span className="flex-1 truncate">{receipt.name}</span>
+                <button type="button" onClick={() => setReceipt(null)} aria-label="Remove receipt" className="text-muted hover:text-fg">
+                  <X className="size-4" />
+                </button>
+              </div>
+            ) : (
+              <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-dashed border-line px-3 py-2.5 text-sm text-muted hover:border-accent hover:text-fg">
+                {uploading ? <Loader2 className="size-4 animate-spin" /> : <Paperclip className="size-4" />}
+                {uploading ? 'Uploading…' : 'Attach a photo or PDF of the receipt'}
+                <input type="file" accept={ACCEPT} className="sr-only" disabled={uploading} onChange={(e) => void upload(e.target.files?.[0])} />
+              </label>
+            )}
+            {receipt ? (
               <p className="flex items-center gap-1 text-xs text-muted">
-                <Fingerprint className="size-3.5" /> <Mono>{file.hash.slice(0, 24)}…</Mono>
+                <Fingerprint className="size-3.5" /> <Mono>{receipt.sha256.slice(0, 24)}…</Mono>
               </p>
             ) : (
-              <p className="text-xs text-muted">The file is not uploaded. Only its fingerprint is saved, so your lender can check the copy you send them matches.</p>
+              <p className="text-xs text-muted">JPEG, PNG, WebP or PDF up to 5 MB. Only you and your lender can open it.</p>
             )}
           </div>
 
@@ -127,7 +131,7 @@ export function LogPayment({ loanId, amounts }: { loanId: bigint; amounts: Amoun
           </Field>
 
           <div className="flex justify-end">
-            <Button type="submit" loading={log.isPending}>
+            <Button type="submit" loading={log.isPending} disabled={uploading}>
               Log payment
             </Button>
           </div>

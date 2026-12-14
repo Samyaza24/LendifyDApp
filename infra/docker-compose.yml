@@ -1,0 +1,28 @@
+# Local services for development: `docker compose -f infra/docker-compose.yml up -d`
+# Postgres for the API and worker, Redis for shared rate limits.
+# Sign-in codes are printed by the API in development (MESSENGER=console).
+name: lendify
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: lendify
+      POSTGRES_PASSWORD: lendify
+      POSTGRES_DB: lendify
+    ports:
+      - '127.0.0.1:5432:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U lendify']
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - '127.0.0.1:6379:6379'
+
+volumes:
+  pgdata:

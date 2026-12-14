@@ -1,25 +1,22 @@
 // The one thing the viewer can do next on this loan, shown at the top of the page.
 
+import type { LoanDetailDto } from '@lendify/api/dto';
+import type { LoanStatus } from '@lendify/domain';
 import { Check, Clock, FileSignature, Info, X } from 'lucide-react';
-import { useState } from 'react';
-import { LoanStatus, Viewer, type LoanDetail } from '../../../bindings/lendify_backend';
+import { useState, type ReactNode } from 'react';
 import { useAction } from '../../../api/hooks';
 import { Button } from '../../../components/ui/Button';
 import { ConfirmDialog } from '../../../components/ui/Dialog';
 import { Mono } from '../../../components/ui/misc';
+import { api } from '../../../lib/api';
 import { cx } from '../../../lib/cx';
 import { formatDate, formatDateTime, percent, peso } from '../../../lib/format';
 import { COLLATERAL_KIND } from '../../../lib/labels';
-import { call } from '../../../lib/result';
 
 type Dialog = 'accept' | 'decline' | 'cancel' | null;
 
-function Panel({ tone, icon, title, children }: { tone: 'accent' | 'warn' | 'info'; icon: React.ReactNode; title: string; children: React.ReactNode }) {
-  const tones = {
-    accent: 'border-accent/40 bg-accent-soft',
-    warn: 'border-warn/40 bg-warn-soft',
-    info: 'border-info/30 bg-info-soft',
-  };
+function Panel({ tone, icon, title, children }: { tone: 'accent' | 'warn' | 'info'; icon: ReactNode; title: string; children: ReactNode }) {
+  const tones = { accent: 'border-accent/40 bg-accent-soft', warn: 'border-warn/40 bg-warn-soft', info: 'border-info/30 bg-info-soft' };
   return (
     <section className={cx('rounded-xl border p-5', tones[tone])}>
       <div className="flex items-start gap-3">
@@ -33,7 +30,7 @@ function Panel({ tone, icon, title, children }: { tone: 'accent' | 'warn' | 'inf
   );
 }
 
-function SignatureLine({ label, at }: { label: string; at?: bigint }) {
+function SignatureLine({ label, at }: { label: string; at: number | null }) {
   return (
     <div className="flex items-center gap-2">
       {at ? <Check className="size-4 text-ok" /> : <Clock className="size-4 text-muted" />}
@@ -44,31 +41,32 @@ function SignatureLine({ label, at }: { label: string; at?: bigint }) {
   );
 }
 
-export function ActionPanel({ detail }: { detail: LoanDetail }) {
+export function ActionPanel({ detail }: { detail: LoanDetailDto }) {
   const { loan, viewer, amounts } = detail;
   const [dialog, setDialog] = useState<Dialog>(null);
   const [agreed, setAgreed] = useState(false);
+  const [openedAt] = useState(() => Date.now());
   const close = () => setDialog(null);
-  const id = loan.id;
+  const url = `/loans/${loan.id}`;
 
-  const accept = useAction((b) => call(b.accept_loan(id)), { success: 'Accepted. Both of you now sign the agreement.', onSuccess: close });
-  const decline = useAction((b, reason: string) => call(b.decline_loan(id, reason)), { success: 'Request declined.', onSuccess: close });
-  const cancel = useAction((b) => call(b.cancel_loan(id)), { success: 'Request withdrawn.', onSuccess: close });
-  const sign = useAction((b) => call(b.sign_loan(id, loan.terms_hash ?? '')), {
-    success: (s) => (s === LoanStatus.Active ? 'Signed. The loan is now active.' : 'Signed. Waiting for the other party.'),
+  const accept = useAction(() => api.post(`${url}/accept`), { success: 'Accepted. Both of you now sign the agreement.', onSuccess: close });
+  const decline = useAction((reason: string) => api.post(`${url}/decline`, { reason }), { success: 'Request declined.', onSuccess: close });
+  const cancel = useAction(() => api.post(`${url}/cancel`), { success: 'Request withdrawn.', onSuccess: close });
+  const sign = useAction(() => api.post<{ status: LoanStatus }>(`${url}/sign`, { termsHash: loan.termsHash }), {
+    success: (r) => (r.status === 'active' ? 'Signed. The loan is now active.' : 'Signed. Waiting for the other party.'),
   });
 
-  const isLender = viewer === Viewer.Lender;
-  const isBorrower = viewer === Viewer.Borrower;
-  const mySignature = isBorrower ? loan.borrower_signed_at : isLender ? loan.lender_signed_at : undefined;
-  const dueIfAccepted = BigInt(Date.now() + loan.duration_days * 86_400_000) * 1_000_000n;
+  const isLender = viewer === 'lender';
+  const isBorrower = viewer === 'borrower';
+  const mySignature = isBorrower ? loan.borrowerSignedAt : isLender ? loan.lenderSignedAt : null;
+  const dueIfAccepted = openedAt + loan.durationDays * 86_400_000;
+  const name = (p: LoanDetailDto['borrower']) => p.legalName ?? p.displayName;
 
-  let panel: React.ReactNode = null;
-
-  if (loan.status === LoanStatus.Pending && isLender) {
+  let panel: ReactNode = null;
+  if (loan.status === 'pending' && isLender) {
     panel = (
-      <Panel tone="accent" icon={<Info className="size-5 text-accent" />} title={`${detail.borrower.display_name} is asking you for ${peso(loan.amount)}`}>
-        <p>Check their record below. If you accept, the {loan.duration_days}-day term starts today and you both sign the agreement next.</p>
+      <Panel tone="accent" icon={<Info className="size-5 text-accent" />} title={`${detail.borrower.displayName} is asking you for ${peso(loan.amount)}`}>
+        <p>Check their record below. If you accept, the {loan.durationDays}-day term starts today and you both sign the agreement next.</p>
         <div className="flex flex-wrap gap-2">
           <Button onClick={() => setDialog('accept')} icon={<Check className="size-4" />}>
             Accept request
@@ -79,28 +77,28 @@ export function ActionPanel({ detail }: { detail: LoanDetail }) {
         </div>
       </Panel>
     );
-  } else if (loan.status === LoanStatus.Pending && isBorrower) {
+  } else if (loan.status === 'pending' && isBorrower) {
     panel = (
-      <Panel tone="info" icon={<Clock className="size-5 text-info" />} title={`Waiting for ${detail.lender.display_name} to respond`}>
+      <Panel tone="info" icon={<Clock className="size-5 text-info" />} title={`Waiting for ${detail.lender.displayName} to respond`}>
         <p>Requests expire after 30 days without an answer.</p>
         <Button variant="secondary" size="sm" onClick={() => setDialog('cancel')}>
           Withdraw request
         </Button>
       </Panel>
     );
-  } else if (loan.status === LoanStatus.Funded && (isBorrower || isLender)) {
+  } else if (loan.status === 'funded' && (isBorrower || isLender)) {
     panel = (
       <Panel tone="warn" icon={<FileSignature className="size-5 text-warn" />} title={mySignature ? 'Waiting for the other signature' : 'Review and sign the agreement'}>
         <div className="rounded-lg border border-line bg-surface p-4">
           <p className="font-medium text-fg">
-            {detail.borrower.full_name ?? detail.borrower.display_name} borrows {peso(loan.amount)} from {detail.lender.full_name ?? detail.lender.display_name}.
+            {name(detail.borrower)} borrows {peso(loan.amount)} from {name(detail.lender)}.
           </p>
           <ul className="mt-2 space-y-1 text-muted">
             <li>
-              Interest {percent(loan.rate_bp)} a year: {peso(amounts.interest)} over {loan.duration_days} days
+              Interest {percent(loan.rateBp)} a year: {peso(amounts.interest)} over {loan.durationDays} days
             </li>
             <li>
-              Total of {peso(amounts.principal + amounts.interest)} due by {loan.due_date ? formatDate(loan.due_date) : '—'}
+              Total of {peso(amounts.principal + amounts.interest)} due by {loan.dueAt ? formatDate(loan.dueAt) : '—'}
             </li>
             <li>Late payments add the loan rate + 5% a year, per full day overdue</li>
             {loan.collateral && (
@@ -109,13 +107,16 @@ export function ActionPanel({ detail }: { detail: LoanDetail }) {
               </li>
             )}
           </ul>
-          <p className="mt-3 text-xs text-muted">
-            Terms fingerprint <Mono>{loan.terms_hash?.slice(0, 16)}…</Mono>
+          <p className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted">
+            Terms fingerprint <Mono>{loan.termsHash?.slice(0, 16)}…</Mono>
+            <a href={`/api${url}/agreement.pdf`} target="_blank" rel="noreferrer" className="text-info hover:underline">
+              Read the full agreement (PDF)
+            </a>
           </p>
         </div>
         <div className="space-y-1">
-          <SignatureLine label="Borrower" at={loan.borrower_signed_at} />
-          <SignatureLine label="Lender" at={loan.lender_signed_at} />
+          <SignatureLine label="Borrower" at={loan.borrowerSignedAt} />
+          <SignatureLine label="Lender" at={loan.lenderSignedAt} />
         </div>
         {!mySignature && (
           <>
@@ -156,8 +157,8 @@ export function ActionPanel({ detail }: { detail: LoanDetail }) {
       <ConfirmDialog
         open={dialog === 'decline'}
         onClose={close}
-        title={loan.status === LoanStatus.Funded ? 'Back out of this agreement?' : 'Decline this request?'}
-        body="The borrower is notified, and any collateral is released."
+        title={loan.status === 'funded' ? 'Back out of this agreement?' : 'Decline this request?'}
+        body="The borrower is told, and any collateral is released."
         reason={{ label: 'Reason for the borrower', placeholder: 'e.g. I cannot lend this amount right now' }}
         confirmLabel="Decline"
         danger
@@ -168,7 +169,7 @@ export function ActionPanel({ detail }: { detail: LoanDetail }) {
         open={dialog === 'cancel'}
         onClose={close}
         title="Withdraw this request?"
-        body="The lender is notified. You can send a new request later."
+        body="The lender is told. You can send a new request later."
         confirmLabel="Withdraw"
         danger
         loading={cancel.isPending}
