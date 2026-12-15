@@ -143,4 +143,25 @@ test('a lending day, end to end', async ({ browser }) => {
   await publicPage.goto(verifyHref!);
   await expect(publicPage.getByText('Verified on the blockchain')).toBeVisible();
   await expect(publicPage.getByText('₱1,966.67')).toBeVisible();
+
+  // ---- The client checks their loan in the portal ----
+  const client = await (await browser.newContext()).newPage();
+  await client.goto('/portal');
+  await client.getByLabel('Mobile number').fill('09171234567');
+  await client.getByRole('button', { name: 'Send me a code' }).click();
+  await client.getByLabel('6-digit code').fill(latestCode('09171234567'));
+  await client.getByRole('button', { name: 'Sign in' }).click();
+  await expect(client.getByText('Juan Dela Cruz')).toBeVisible();
+  await client.getByText('Salary Loan').click();
+  await expect(client.getByRole('heading', { name: /Salary Loan/ })).toBeVisible();
+  await expect(client.getByText('Payment schedule')).toBeVisible();
+  await expect(client.getByRole('link', { name: 'AR-QC-000001' })).toBeVisible();
+  await client.getByRole('link', { name: 'Verify', exact: true }).click();
+  await expect(client.getByText('Verified on the blockchain')).toBeVisible();
+
+  // A staff member opening the portal stays signed in to the back office
+  await cashier.goto('/portal');
+  await expect(cashier.getByRole('heading', { name: 'My loans' })).toBeVisible();
+  await cashier.goto('/');
+  await expect(cashier.getByRole('heading', { name: /Good day/ })).toBeVisible();
 });

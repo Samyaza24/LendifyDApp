@@ -19,6 +19,7 @@ import { catalogRoutes } from './routes/catalog.ts';
 import { collectionRoutes } from './routes/collections.ts';
 import { loanRoutes } from './routes/loans.ts';
 import { notificationRoutes } from './routes/notifications.ts';
+import { portalRoutes } from './routes/portal.ts';
 import { publicRoutes } from './routes/public.ts';
 import { reportRoutes } from './routes/reports.ts';
 
@@ -56,6 +57,7 @@ export async function buildApp(deps: Deps, options: { logger?: FastifyServerOpti
   }
 
   app.decorateRequest('user', null);
+  app.decorateRequest('client', null);
 
   // CSRF: state-changing requests must come from our own app. A custom header
   // cannot be set cross-site without a CORS preflight, which only APP_ORIGIN passes.
@@ -83,6 +85,7 @@ export async function buildApp(deps: Deps, options: { logger?: FastifyServerOpti
       await api.register(reportRoutes(deps));
       await api.register(notificationRoutes(deps));
       await api.register(publicRoutes(deps));
+      await api.register(portalRoutes(deps));
     },
     { prefix: '/api' },
   );

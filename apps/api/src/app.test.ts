@@ -331,6 +331,66 @@ describe('blockchain proof', () => {
   });
 });
 
+describe('client portal', () => {
+  it('lets clients see only their own loans, with receipts, statement and verification codes', async () => {
+    const o = await office();
+    const juan = await newClient(o, 'Juan', '+639181110001');
+    const maria = await newClient(o, 'Maria', '+639181110002');
+    const loan = await releasedLoan(o, 10_000_00, juan);
+    const other = await releasedLoan(o, 6_000_00, maria);
+    await o.cashier.post(`/loans/${loan.loan.id}/payments`, { date: '2026-01-05', amount: 1_000_00, method: 'gcash' });
+    await o.officer.post('/loans', { clientId: juan.id, productId: o.productId, principal: 7_000_00, installments: 3 }); // a draft
+
+    const inject = (method: 'GET' | 'POST', url: string, cookie?: string, payload?: unknown) =>
+      h.app.inject({ method, url: `/api${url}`, headers: { 'x-csrf': '1', ...(cookie ? { cookie } : {}) }, payload: payload as never });
+    const portalSignIn = async (phone: string) => {
+      expect((await inject('POST', '/portal/auth/code', undefined, { channel: 'sms', destination: phone })).statusCode).toBe(204);
+      const res = await inject('POST', '/portal/auth/verify', undefined, {
+        contact: { channel: 'sms', destination: phone },
+        code: h.codes.get(phone),
+      });
+      expect(res.statusCode).toBe(204);
+      return String(res.headers['set-cookie']).split(';')[0]!;
+    };
+
+    const cookie = await portalSignIn('+639181110001');
+    expect((await inject('GET', '/portal/me', cookie)).json()).toMatchObject({
+      name: 'Juan Dela Cruz',
+      companyName: 'Bayanihan Lending Corp.',
+    });
+    const loans = (await inject('GET', '/portal/loans', cookie)).json();
+    expect(loans).toHaveLength(1); // the draft is hidden
+    expect(loans[0]).toMatchObject({ id: loan.loan.id, status: 'active', outstanding: 11_800_00 - 1_000_00 });
+
+    const detail = (await inject('GET', `/portal/loans/${loan.loan.id}`, cookie)).json();
+    expect(detail.ledger.installments).toHaveLength(6);
+    expect(detail.payments[0]).toMatchObject({ amount: 1_000_00, receiptNo: 'AR-QC-000001' });
+    expect(detail.payments[0].verifyHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(detail.termsVerifyHash).toMatch(/^[0-9a-f]{64}$/);
+    for (const pdf of ['statement.pdf', 'documents.pdf', 'payments/0/receipt.pdf']) {
+      const res = await inject('GET', `/portal/loans/${loan.loan.id}/${pdf}`, cookie);
+      expect(res.headers['content-type']).toBe('application/pdf');
+    }
+
+    // Isolation: another client's loan, staff routes, and cross-use of sessions and codes
+    expect((await inject('GET', `/portal/loans/${other.loan.id}`, cookie)).statusCode).toBe(404);
+    expect((await inject('GET', `/loans/${loan.loan.id}`, cookie)).statusCode).toBe(401);
+    expect((await o.officer.get('/portal/me')).status).toBe(401);
+    await inject('POST', '/portal/auth/code', undefined, { channel: 'sms', destination: '+639990000123' });
+    expect(h.codes.has('+639990000123')).toBe(false);
+    const staffPhone = (await o.admin.get('/staff')).json.find((s: { id: string }) => s.id === o.officer.id).contact.value;
+    await inject('POST', '/auth/code', undefined, { channel: 'sms', destination: staffPhone });
+    const portalTry = await inject('POST', '/portal/auth/verify', undefined, {
+      contact: { channel: 'sms', destination: staffPhone },
+      code: h.codes.get(staffPhone),
+    });
+    expect(portalTry.statusCode).toBe(400);
+
+    expect((await inject('POST', '/portal/auth/logout', cookie)).statusCode).toBe(204);
+    expect((await inject('GET', '/portal/me', cookie)).statusCode).toBe(401);
+  });
+});
+
 describe('messages', () => {
   it('holds client messages outside 8amâ€“9pm Manila and delivers to the stored contact', async () => {
     expect(clientSendTime(Date.parse('2026-01-05T02:00:00Z'))).toBeUndefined(); // 10am

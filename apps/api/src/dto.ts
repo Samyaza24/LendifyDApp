@@ -224,6 +224,50 @@ export interface NotificationDto {
   createdAt: Millis;
 }
 
+// ---------- client portal ----------
+
+export interface PortalMeDto {
+  id: string;
+  name: string;
+  clientNo: string;
+  companyName: string;
+}
+
+export interface PortalLoanDto {
+  id: string;
+  loanNo: string;
+  status: LoanStatus;
+  productName: string;
+  principal: Centavos;
+  releaseDate: CivilDate | null;
+  outstanding: Centavos;
+  dueNow: Centavos;
+  dpd: number;
+  nextDueDate: CivilDate | null;
+}
+
+export interface PortalPaymentDto {
+  index: number;
+  date: CivilDate;
+  amount: Centavos;
+  method: PaymentMethod;
+  receiptNo: string;
+  status: PaymentStatus;
+  /** Verification code for the receipt, once recorded */
+  verifyHash: string | null;
+}
+
+export interface PortalLoanDetailDto extends PortalLoanDto {
+  today: CivilDate;
+  terms: Loan['terms'];
+  ledger: Ledger | null;
+  disclosure: Disclosure | null;
+  payoff: PayoffQuote | null;
+  payments: PortalPaymentDto[];
+  /** Verification code for the signed terms */
+  termsVerifyHash: string | null;
+}
+
 /** Public proof that an audit entry is unchanged and was published on a blockchain */
 export interface VerificationDto {
   entry: {

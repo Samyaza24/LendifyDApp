@@ -41,7 +41,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   const data = await res.json().catch(() => null);
   if (!res.ok) {
     const err = (data as ErrorDto | null)?.error;
-    if (res.status === 401) window.dispatchEvent(new Event(SESSION_ENDED));
+    // Portal 401s concern the client session, not the staff one
+    if (res.status === 401 && !path.startsWith('/portal')) window.dispatchEvent(new Event(SESSION_ENDED));
     throw new ApiError(err?.kind ?? 'invalid', err?.message ?? 'Something went wrong. Please try again.', res.status, err?.details);
   }
   return data as T;

@@ -11,6 +11,7 @@ import { LoanDetailPage } from './features/loans/LoanDetail';
 import { Loans } from './features/loans/Loans';
 import { NewLoan } from './features/loans/NewLoan';
 import { Notifications } from './features/notifications/Notifications';
+import { Portal } from './features/portal/Portal';
 import { Reports } from './features/reports/Reports';
 import { Verify } from './features/verify/Verify';
 import { useAuth } from './lib/auth';
@@ -32,6 +33,7 @@ export function App() {
       <Route path="privacy" element={<Privacy />} />
       <Route path="terms" element={<Terms />} />
       <Route path="verify/:hash" element={<Verify />} />
+      <Route path="portal/*" element={<Portal />} />
 
       {state.status === 'signed-out' ? (
         <Route path="*" element={<SignIn notice={state.notice} returnTo={location.pathname + location.search} />} />

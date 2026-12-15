@@ -94,10 +94,14 @@ export const staff = pgTable('staff', {
 
 // ---------- sign-in ----------
 
+export const otpScopeEnum = pgEnum('otp_scope', ['staff', 'client']);
+
 export const otpCodes = pgTable(
   'otp_codes',
   {
     id: uuid('id').primaryKey().defaultRandom(),
+    /** Which sign-in the code is for; a staff code never signs in a client */
+    scope: otpScopeEnum('scope').notNull().default('staff'),
     contactLookup: text('contact_lookup').notNull(),
     codeHash: text('code_hash').notNull(),
     expiresAt: ts('expires_at').notNull(),
@@ -156,6 +160,22 @@ export const clients = pgTable(
     anonymizedAt: ts('anonymized_at'),
   },
   (t) => [index('clients_name_idx').on(t.lastName, t.firstName), index('clients_branch_idx').on(t.branchId)],
+);
+
+/** Client portal sessions, separate from staff sessions */
+export const clientSessions = pgTable(
+  'client_sessions',
+  {
+    /** SHA-256 of the cookie token */
+    id: text('id').primaryKey(),
+    clientId: uuid('client_id')
+      .notNull()
+      .references(() => clients.id, { onDelete: 'cascade' }),
+    createdAt: createdAt(),
+    lastSeenAt: ts('last_seen_at').notNull().defaultNow(),
+    expiresAt: ts('expires_at').notNull(),
+  },
+  (t) => [index('client_sessions_client_idx').on(t.clientId)],
 );
 
 // ---------- products ----------
