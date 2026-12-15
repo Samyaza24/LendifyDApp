@@ -23,7 +23,7 @@ export const notificationRoutes =
         const rows = await deps.db
           .select()
           .from(notifications)
-          .where(and(eq(notifications.userId, user.id), cursor ? lt(notifications.id, cursor) : undefined))
+          .where(and(eq(notifications.staffId, user.id), cursor ? lt(notifications.id, cursor) : undefined))
           .orderBy(desc(notifications.id))
           .limit(limit + 1);
         const page = rows.slice(0, limit);
@@ -50,7 +50,7 @@ export const notificationRoutes =
         await deps.db
           .update(notifications)
           .set({ readAt: new Date(deps.clock()) })
-          .where(and(eq(notifications.id, req.params.id), eq(notifications.userId, user.id), isNull(notifications.readAt)));
+          .where(and(eq(notifications.id, req.params.id), eq(notifications.staffId, user.id), isNull(notifications.readAt)));
         return { ok: true };
       },
     );
@@ -60,7 +60,7 @@ export const notificationRoutes =
       await deps.db
         .update(notifications)
         .set({ readAt: new Date(deps.clock()) })
-        .where(and(eq(notifications.userId, user.id), isNull(notifications.readAt)));
+        .where(and(eq(notifications.staffId, user.id), isNull(notifications.readAt)));
       return { ok: true };
     });
   };

@@ -1,64 +1,124 @@
-// Builders shared by the domain tests (not exported from the package)
+// Test builders (not exported from the package).
 
 import { createHash } from 'node:crypto';
-import { accept, apply, newLoan, sign, type RepaymentInput } from './lifecycle.ts';
-import { DAY_MS } from './money.ts';
-import type { Loan } from './types.ts';
+import { DomainError } from './errors.ts';
+import {
+  apply,
+  appraiseCollateral,
+  approve,
+  markSigned,
+  newApplication,
+  prepareDocuments,
+  release,
+  submit,
+  type NewApplication,
+} from './lifecycle.ts';
+import type { Actor, CivilDate, Loan, Product } from './types.ts';
 
-export const BORROWER = 'user-borrower';
-export const LENDER = 'user-lender';
-export const STRANGER = 'user-stranger';
-export const DAY = DAY_MS;
+export const OFFICER: Actor = { id: 'staff-officer', role: 'officer', approvalLimit: null };
+export const MANAGER: Actor = { id: 'staff-manager', role: 'manager', approvalLimit: 50_000_00 };
+export const ADMIN: Actor = { id: 'staff-admin', role: 'admin', approvalLimit: null };
+export const CASHIER: Actor = { id: 'staff-cashier', role: 'cashier', approvalLimit: null };
+export const COLLECTOR: Actor = { id: 'staff-collector', role: 'collector', approvalLimit: null };
+
+export const RELEASE: CivilDate = '2026-01-05';
+export const NOW = Date.UTC(2026, 0, 5, 2);
 
 export const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
-export function loanFixture(overrides: Partial<Loan> = {}): Loan {
+export const SALARY: Product = {
+  id: 'prod-salary',
+  name: 'Salary Loan',
+  kind: 'personal',
+  method: 'flat',
+  frequency: 'monthly',
+  ratePerMonthBp: 300,
+  minPrincipal: 5_000_00,
+  maxPrincipal: 100_000_00,
+  minInstallments: 3,
+  maxInstallments: 12,
+  fees: [{ name: 'Processing fee', kind: 'percent', bp: 300 }],
+  penalty: { rateBp: 500, graceDays: 3, capBp: 3_000 },
+  payoffRule: 'full_interest',
+  requiresCollateral: false,
+  maxLtvBp: null,
+  coMakersRequired: 0,
+  active: true,
+};
+
+export const WEEKLY: Product = {
+  ...SALARY,
+  id: 'prod-weekly',
+  name: 'Negosyo Weekly',
+  kind: 'microfinance',
+  frequency: 'weekly',
+  ratePerMonthBp: 250,
+  minPrincipal: 3_000_00,
+  maxPrincipal: 50_000_00,
+  minInstallments: 12,
+  maxInstallments: 52,
+  coMakersRequired: 1,
+};
+
+export const SECURED: Product = {
+  ...SALARY,
+  id: 'prod-secured',
+  name: 'Vehicle Loan',
+  kind: 'secured',
+  method: 'diminishing',
+  ratePerMonthBp: 200,
+  maxPrincipal: 1_000_000_00,
+  maxInstallments: 36,
+  payoffRule: 'waive_future_interest',
+  requiresCollateral: true,
+  maxLtvBp: 7_000,
+};
+
+export function application(overrides: Partial<NewApplication> = {}): NewApplication {
   return {
-    id: 'loan-1',
-    borrowerId: BORROWER,
-    lenderId: LENDER,
-    amount: 10_000_00,
-    rateBp: 1_000,
-    durationDays: 30,
-    purpose: 'Stock',
+    clientId: 'client-1',
+    branchId: 'branch-1',
+    principal: 10_000_00,
+    installments: 6,
+    purpose: 'Tuition',
     collateral: null,
-    status: 'pending',
-    createdAt: 0,
-    acceptedAt: null,
-    dueAt: null,
-    termsHash: null,
-    borrowerSignedAt: null,
-    lenderSignedAt: null,
-    repayments: [],
-    events: [],
+    coMakerIds: [],
+    restructureOf: null,
     ...overrides,
   };
 }
 
-export function pending(withCollateral: boolean, amount = 10_000_00): Loan {
-  return newLoan(
-    'loan-7',
-    BORROWER,
-    {
-      lenderId: LENDER,
-      amount,
-      rateBp: 1_000,
-      durationDays: 30,
-      purpose: 'Stock',
-      collateral: withCollateral ? { kind: 'vehicle', description: 'Motorbike', value: 20_000_00 } : null,
-    },
-    0,
-  );
+/** Run a rule in place */
+export function run<T>(loan: Loan, rule: (l: Loan) => T): T {
+  const out = apply(loan, rule);
+  Object.assign(loan, out.loan);
+  return out.result;
 }
 
-/** Accepted on day 1 and signed by both: due on day 31 */
-export function active(withCollateral: boolean, amount = 10_000_00): Loan {
-  let loan = pending(withCollateral, amount);
-  loan = apply(loan, (l) => accept(l, LENDER, DAY, sha256)).loan;
-  const hash = loan.termsHash!;
-  loan = apply(loan, (l) => sign(l, BORROWER, hash, DAY)).loan;
-  loan = apply(loan, (l) => sign(l, LENDER, hash, DAY)).loan;
+/** The DomainError kind a call throws, or undefined */
+export function kindOf(fn: () => unknown): string | undefined {
+  try {
+    fn();
+  } catch (e) {
+    if (e instanceof DomainError) return e.kind;
+    throw e;
+  }
+  return undefined;
+}
+
+export function approved(product: Product = SALARY, input: Partial<NewApplication> = {}): Loan {
+  const loan = newApplication('loan-1', application(input), product, OFFICER, NOW);
+  if (loan.collateral) run(loan, (l) => appraiseCollateral(l, OFFICER, l.terms.principal * 2, NOW));
+  run(loan, (l) => submit(l, OFFICER, 'Payslips checked', NOW));
+  run(loan, (l) => approve(l, MANAGER, NOW));
   return loan;
 }
 
-export const pay = (amount: number): RepaymentInput => ({ amount, method: 'GCash', note: '', receiptKey: null, receiptSha256: null });
+/** Approved, signed and released on RELEASE */
+export function released(product: Product = SALARY, input: Partial<NewApplication> = {}): Loan {
+  const loan = approved(product, input);
+  run(loan, (l) => prepareDocuments(l, OFFICER, RELEASE, RELEASE, sha256, NOW));
+  run(loan, (l) => markSigned(l, OFFICER, l.termsHash!, NOW));
+  run(loan, (l) => release(l, CASHIER, { method: 'cash', reference: '' }, RELEASE, NOW));
+  return loan;
+}

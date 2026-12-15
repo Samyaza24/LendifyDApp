@@ -15,9 +15,11 @@ import type { Deps } from './context.ts';
 import { registerErrorHandler } from './errors.ts';
 import { adminRoutes } from './routes/admin.ts';
 import { authRoutes } from './routes/auth.ts';
+import { catalogRoutes } from './routes/catalog.ts';
+import { collectionRoutes } from './routes/collections.ts';
 import { loanRoutes } from './routes/loans.ts';
-import { meRoutes } from './routes/me.ts';
 import { notificationRoutes } from './routes/notifications.ts';
+import { reportRoutes } from './routes/reports.ts';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
@@ -42,7 +44,7 @@ export async function buildApp(deps: Deps, options: { logger?: FastifyServerOpti
     timeWindow: 60_000,
     redis: config.REDIS_URL ? new Redis(config.REDIS_URL, { connectTimeout: 500, maxRetriesPerRequest: 1 }) : undefined,
   });
-  await app.register(multipart, { limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 0 } });
+  await app.register(multipart, { limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 0 } });
 
   if (config.NODE_ENV !== 'production') {
     await app.register(swagger, {
@@ -73,10 +75,12 @@ export async function buildApp(deps: Deps, options: { logger?: FastifyServerOpti
   await app.register(
     async (api) => {
       await api.register(authRoutes(deps));
-      await api.register(meRoutes(deps));
-      await api.register(loanRoutes(deps));
-      await api.register(notificationRoutes(deps));
       await api.register(adminRoutes(deps));
+      await api.register(catalogRoutes(deps));
+      await api.register(loanRoutes(deps));
+      await api.register(collectionRoutes(deps));
+      await api.register(reportRoutes(deps));
+      await api.register(notificationRoutes(deps));
     },
     { prefix: '/api' },
   );

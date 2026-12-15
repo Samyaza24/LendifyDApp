@@ -14,15 +14,20 @@ export interface Messenger {
   sendEmail(to: string, subject: string, text: string): Promise<void>;
 }
 
-/** Background work handed to the worker (apps/worker) */
+/** Background work handed to the worker (src/worker.ts) */
 export interface Queue {
-  send(name: JobName, data: Record<string, unknown>): Promise<void>;
+  send(name: JobName, data: Record<string, unknown>, options?: { startAfter?: Date }): Promise<void>;
 }
 
 export type JobName = 'message.send';
 
+export interface Recipient {
+  type: 'staff' | 'client';
+  id: string;
+}
+
 export interface MessageJob {
-  userId: string;
+  to: Recipient;
   subject: string;
   text: string;
   channels: ('sms' | 'email')[];

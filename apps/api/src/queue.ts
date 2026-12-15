@@ -14,8 +14,8 @@ export async function startBoss(databaseUrl: string): Promise<PgBoss> {
 
 export function bossQueue(boss: PgBoss): Queue {
   return {
-    async send(name, data) {
-      await boss.send(name, data);
+    async send(name, data, options) {
+      await boss.send(name, data, options?.startAfter ? { startAfter: options.startAfter } : undefined);
     },
   };
 }

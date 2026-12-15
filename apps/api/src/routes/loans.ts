@@ -1,563 +1,472 @@
 import { randomUUID } from 'node:crypto';
 import {
-  DomainError,
-  OPEN_REQUESTS_MAX,
-  SCORE_COMPLETED,
-  SCORE_DEFAULT,
-  SCORE_ON_TIME,
-  accept,
+  LOAN_STATUSES,
   addNote,
+  appraisalSchema,
+  appraiseCollateral,
+  applicationSchema,
+  approve,
   cancel,
-  claimCollateral,
-  confirmRepayment,
+  civilDate,
+  closeAsRestructured,
   conflict,
-  contestRejection,
-  decline,
-  forbidden,
+  documentsSchema,
+  forecloseCollateral,
   formatPeso,
+  id,
   invalid,
-  loanRequestSchema,
-  logRepayment,
-  markDefaulted,
-  newLoan,
+  ledger,
+  markSigned,
   noteSchema,
   notFound,
-  openRequestCount,
-  questionRepayment,
+  paymentSchema,
+  payoffQuote,
+  postPayment,
+  prepareDocuments,
   reasonSchema,
-  rejectRepayment,
-  repaymentSchema,
-  requiredReasonSchema,
-  sign,
+  reject,
+  release,
+  releaseSchema,
+  remitPayment,
+  reversePayment,
   signSchema,
-  viewerOf,
-  type Confirmed,
-  type Loan,
-  type LoanStatus,
+  submit,
+  submitSchema,
+  updateApplication,
+  writeOff,
 } from '@lendify/domain';
-import { findLoan, insertLoan, loansOf, uploads, users, writeAudit, type Db } from '@lendify/db';
-import { and, eq, inArray } from 'drizzle-orm';
+import { documents, findProduct, listLoans, setCollector, staff, writeAudit } from '@lendify/db';
+import { and, eq } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { isStaff, requireUser, type SessionUser } from '../auth.ts';
-import { sha256Hex, type Deps } from '../context.ts';
-import type { LoanSummaryDto, Page, UploadDto } from '../dto.ts';
-import { renderAgreement } from '../services/agreement.ts';
-import { runLoanAction, toDetail, toSummary } from '../services/loans.ts';
-import { insertNotices, queueMessages, type Notice } from '../services/notify.ts';
-import { adjustScore, findByHandle, publicProfile, standingOf, toPerson } from '../services/users.ts';
+import { canSeeBranch, requireCan, requireUser } from '../auth.ts';
+import { sha256Hex, todayOf, type Deps } from '../context.ts';
+import type { LoanDetailDto, LoanSummaryDto, Page } from '../dto.ts';
+import { fullName, getClient, getClientRow } from '../services/clients.ts';
+import {
+  applyInTx,
+  createApplication,
+  createRestructure,
+  loadLoan,
+  receiptNumber,
+  runLoanAction,
+  toDetail,
+  toSummaries,
+} from '../services/loans.ts';
+import { staffFor, type Notice } from '../services/notify.ts';
+import { renderLoanDocuments, renderReceipt, renderStatement } from '../services/pdf.ts';
+import { getSettings } from '../services/settings.ts';
+import { staffNames } from '../services/staff.ts';
 
-const HOUR = 60 * 60_000;
-const RECEIPT_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'application/pdf']);
-const userKey = (req: { user: SessionUser | null; ip: string }) => req.user?.id ?? req.ip;
+const params = z.object({ id: z.uuid() });
+const paymentParams = z.object({ id: z.uuid(), index: z.coerce.number().int().min(0) });
+const ACTION_LIMIT = { rateLimit: { max: 60, timeWindow: 60_000 } };
+const MAX_UPLOAD = 10 * 1024 * 1024;
+const UPLOAD_TYPES = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']);
 
-const loanParams = z.object({ id: z.uuid('Not a valid loan id') });
-const repaymentParams = loanParams.extend({ index: z.coerce.number().int().min(0).max(99) });
+const listQuery = z.object({
+  status: z
+    .string()
+    .optional()
+    .transform((s) =>
+      s ? s.split(',').filter((x): x is (typeof LOAN_STATUSES)[number] => (LOAN_STATUSES as readonly string[]).includes(x)) : undefined,
+    ),
+  clientId: z.uuid().optional(),
+  collectorId: z.uuid().optional(),
+  branchId: z.uuid().optional(),
+  minDpd: z.coerce.number().int().min(0).optional(),
+  cursor: z.string().max(100).optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+});
 
-const VIEWS: Record<string, { status?: LoanStatus[]; role?: 'borrower' | 'lender' }> = {
-  open: { status: ['pending', 'funded', 'active', 'overdue'] },
-  borrowing: { role: 'borrower' },
-  lending: { role: 'lender' },
-  closed: { status: ['completed', 'defaulted', 'cancelled', 'declined', 'expired'] },
-  all: {},
-};
-
-/** Score and messages when a confirmation (or a contest won by the borrower) settles a loan */
-export async function completionEffects(tx: Db, loan: Loan, done: Confirmed): Promise<Notice[]> {
-  const notices: Notice[] = [
-    {
-      userId: loan.borrowerId,
-      kind: 'repayment_confirmed',
-      loanId: loan.id,
-      title: 'Payment confirmed',
-      body: `Your payment of ${formatPeso(done.amount)} was confirmed.`,
-    },
-  ];
-  if (done.completed) {
-    await adjustScore(tx, loan.borrowerId, SCORE_COMPLETED + (done.completedOnTime ? SCORE_ON_TIME : 0));
-    for (const userId of [loan.borrowerId, loan.lenderId]) {
-      notices.push({
-        userId,
-        kind: 'loan_completed',
-        loanId: loan.id,
-        title: 'Loan fully repaid',
-        body: `The ${formatPeso(loan.amount)} loan is fully repaid and closed.`,
-        channels: ['email'],
-      });
-    }
-  }
-  return notices;
-}
-
-async function defaultEffects(tx: Db, loan: Loan, claimed: boolean): Promise<Notice[]> {
-  await adjustScore(tx, loan.borrowerId, SCORE_DEFAULT, { defaulted: true });
-  return [
-    {
-      userId: loan.borrowerId,
-      kind: claimed ? 'collateral_claimed' : 'loan_defaulted',
-      loanId: loan.id,
-      title: claimed ? 'Collateral claimed' : 'Loan marked as defaulted',
-      body: `${claimed ? 'The lender claimed the collateral and the' : 'The'} ${formatPeso(loan.amount)} loan was marked as defaulted. You cannot request new loans.`,
-      channels: ['sms', 'email'],
-    },
-  ];
-}
+const updateSchema = applicationSchema.omit({ clientId: true });
 
 export const loanRoutes =
   (deps: Deps): FastifyPluginAsyncZod =>
   async (app) => {
-    const ACTION_LIMIT = { rateLimit: { max: 120, timeWindow: HOUR, keyGenerator: userKey } };
-    // Called from inside a loan action's transaction, so it must use that transaction
-    const nameOf = async (tx: Db, id: string) =>
-      (await tx.select({ n: users.displayName }).from(users).where(eq(users.id, id)))[0]?.n ?? 'Someone';
+    const detail = async (loanId: string): Promise<LoanDetailDto> => toDetail(deps, await loadLoan(deps.db, 'system', loanId));
+    const pdf = (reply: { header: (k: string, v: string) => unknown }, name: string, bytes: Uint8Array) => {
+      reply.header('content-type', 'application/pdf');
+      reply.header('content-disposition', `inline; filename="${name}"`);
+      return Buffer.from(bytes);
+    };
 
-    // ---------- reading ----------
-
-    app.get(
-      '/loans',
-      {
-        schema: {
-          tags: ['loans'],
-          querystring: z.object({
-            view: z.enum(['open', 'borrowing', 'lending', 'closed', 'all']).default('all'),
-            cursor: z.string().max(80).optional(),
-            limit: z.coerce.number().int().min(1).max(100).default(50),
-          }),
+    app.get('/loans', { schema: { tags: ['loans'], querystring: listQuery } }, async (req): Promise<Page<LoanSummaryDto>> => {
+      const user = requireUser(req);
+      const q = req.query;
+      if (q.branchId && !canSeeBranch(user, q.branchId)) return { items: [], nextCursor: null };
+      const page = await listLoans(
+        deps.db,
+        {
+          branchId: user.branchId ?? q.branchId,
+          clientId: q.clientId,
+          collectorId: user.role === 'collector' ? user.id : q.collectorId,
+          status: q.status,
+          minDpd: q.minDpd,
         },
-      },
-      async (req): Promise<Page<LoanSummaryDto>> => {
+        { limit: q.limit, cursor: q.cursor },
+      );
+      return { items: await toSummaries(deps.db, page.items), nextCursor: page.nextCursor };
+    });
+
+    app.post('/loans', { schema: { tags: ['loans'], body: applicationSchema }, config: ACTION_LIMIT }, async (req) => {
+      const user = requireCan(req, 'loan.prepare');
+      const stored = await createApplication(deps, user, req.body);
+      return toDetail(deps, stored);
+    });
+
+    app.get('/loans/:id', { schema: { tags: ['loans'], params } }, async (req) => {
+      const user = requireUser(req);
+      return toDetail(deps, await loadLoan(deps.db, user, req.params.id));
+    });
+
+    app.put('/loans/:id', { schema: { tags: ['loans'], params, body: updateSchema }, config: ACTION_LIMIT }, async (req) => {
+      const user = requireUser(req);
+      const product = await findProduct(deps.db, req.body.productId);
+      if (!product) throw invalid('Choose a loan product');
+      for (const c of req.body.coMakerIds) await getClientRow(deps.db, user, c);
+      await runLoanAction(deps, user, req.params.id, {
+        rule: (l, { now }) => updateApplication(l, req.body, product, user, now),
+      });
+      return detail(req.params.id);
+    });
+
+    app.post('/loans/:id/appraise', { schema: { tags: ['loans'], params, body: appraisalSchema }, config: ACTION_LIMIT }, async (req) => {
+      const user = requireUser(req);
+      await runLoanAction(deps, user, req.params.id, { rule: (l, { now }) => appraiseCollateral(l, user, req.body.value, now) });
+      return detail(req.params.id);
+    });
+
+    app.post('/loans/:id/submit', { schema: { tags: ['loans'], params, body: submitSchema }, config: ACTION_LIMIT }, async (req) => {
+      const user = requireUser(req);
+      await runLoanAction(deps, user, req.params.id, {
+        rule: (l, { now }) => submit(l, user, req.body.creditNotes, now),
+        effects: async ({ tx, after, stored }) => ({
+          notices: (await staffFor(tx, after.branchId, ['manager', 'admin']))
+            .filter((s) => s !== user.id)
+            .map((staffId): Notice => ({
+              staffId,
+              kind: 'loan_submitted',
+              loanId: after.id,
+              title: 'Loan for approval',
+              body: `${stored.loanNo} for ${formatPeso(after.terms.principal)} is waiting for approval.`,
+            })),
+        }),
+      });
+      return detail(req.params.id);
+    });
+
+    const notifyPreparer =
+      (kind: string, title: string) => (ctx: { after: { id: string; preparedBy: string }; stored: { loanNo: string } }) => ({
+        notices: [
+          { staffId: ctx.after.preparedBy, kind, loanId: ctx.after.id, title, body: `${ctx.stored.loanNo}: ${title.toLowerCase()}.` },
+        ],
+      });
+
+    app.post('/loans/:id/approve', { schema: { tags: ['loans'], params }, config: ACTION_LIMIT }, async (req) => {
+      const user = requireUser(req);
+      await runLoanAction(deps, user, req.params.id, {
+        rule: (l, { now }) => approve(l, user, now),
+        effects: notifyPreparer('loan_approved', 'Loan approved'),
+      });
+      return detail(req.params.id);
+    });
+
+    app.post('/loans/:id/reject', { schema: { tags: ['loans'], params, body: reasonSchema }, config: ACTION_LIMIT }, async (req) => {
+      const user = requireUser(req);
+      await runLoanAction(deps, user, req.params.id, {
+        rule: (l, { now }) => reject(l, user, req.body.reason, now),
+        effects: notifyPreparer('loan_rejected', 'Loan rejected'),
+      });
+      return detail(req.params.id);
+    });
+
+    app.post('/loans/:id/cancel', { schema: { tags: ['loans'], params, body: reasonSchema }, config: ACTION_LIMIT }, async (req) => {
+      const user = requireUser(req);
+      await runLoanAction(deps, user, req.params.id, { rule: (l, { now }) => cancel(l, user, req.body.reason, now) });
+      return detail(req.params.id);
+    });
+
+    app.post(
+      '/loans/:id/documents/prepare',
+      { schema: { tags: ['loans'], params, body: documentsSchema }, config: ACTION_LIMIT },
+      async (req) => {
         const user = requireUser(req);
-        const now = deps.clock();
-        const page = await loansOf(deps.db, user.id, { ...VIEWS[req.query.view], cursor: req.query.cursor, limit: req.query.limit });
-        const otherIds = [...new Set(page.items.map(({ loan }) => (loan.borrowerId === user.id ? loan.lenderId : loan.borrowerId)))];
-        const people = otherIds.length ? await deps.db.select().from(users).where(inArray(users.id, otherIds)) : [];
-        const byId = new Map(people.map((p) => [p.id, toPerson(p)]));
-        return {
-          items: page.items.map(({ loan }) => {
-            const viewer = loan.borrowerId === user.id ? 'borrower' : 'lender';
-            const other = viewer === 'borrower' ? loan.lenderId : loan.borrowerId;
-            return toSummary(loan, viewer, byId.get(other) ?? { id: other, handle: null, displayName: 'Unknown' }, now);
-          }),
-          nextCursor: page.nextCursor,
-        };
+        await runLoanAction(deps, user, req.params.id, {
+          rule: (l, { now, today }) => prepareDocuments(l, user, req.body.releaseDate, today, sha256Hex, now),
+        });
+        return detail(req.params.id);
       },
     );
 
-    app.get('/loans/:id', { schema: { tags: ['loans'], params: loanParams } }, async (req) => {
+    app.post('/loans/:id/sign', { schema: { tags: ['loans'], params, body: signSchema }, config: ACTION_LIMIT }, async (req) => {
       const user = requireUser(req);
-      const stored = await findLoan(deps.db, req.params.id);
-      const viewer = stored ? viewerOf(stored.loan, user.id, isStaff(user)) : null;
-      if (!stored || !viewer) throw notFound('Loan not found');
-      return toDetail(deps, stored.loan, viewer, user.id);
+      await runLoanAction(deps, user, req.params.id, {
+        rule: (l, { now }) => markSigned(l, user, req.body.termsHash, now),
+        effects: async ({ tx, after, stored }) => ({
+          notices: (await staffFor(tx, after.branchId, ['cashier'])).map((staffId) => ({
+            staffId,
+            kind: 'loan_for_release',
+            loanId: after.id,
+            title: 'Loan ready for release',
+            body: `${stored.loanNo} is signed and ready for release on ${after.releaseDate}.`,
+          })),
+        }),
+      });
+      return detail(req.params.id);
     });
 
-    app.get('/loans/:id/agreement.pdf', { schema: { tags: ['loans'], params: loanParams } }, async (req, reply) => {
+    app.post('/loans/:id/release', { schema: { tags: ['loans'], params, body: releaseSchema }, config: ACTION_LIMIT }, async (req) => {
       const user = requireUser(req);
-      const stored = await findLoan(deps.db, req.params.id);
-      if (!stored || !viewerOf(stored.loan, user.id, isStaff(user))) throw notFound('Loan not found');
-      const now = deps.clock();
-      const pdf = await renderAgreement(
-        stored.loan,
-        await publicProfile(deps.db, stored.loan.borrowerId, now),
-        await publicProfile(deps.db, stored.loan.lenderId, now),
-      );
-      return reply
-        .header('Content-Type', 'application/pdf')
-        .header('Content-Disposition', `inline; filename="lendify-agreement-${stored.loan.id.slice(0, 8)}.pdf"`)
-        .send(Buffer.from(pdf));
+      await runLoanAction(deps, user, req.params.id, {
+        rule: (l, { now, today }) => release(l, user, req.body, today, now),
+        effects: async ({ tx, after, stored, result: net, now, today }) => {
+          if (after.restructureOf)
+            await applyInTx(tx, after.restructureOf, (old) => closeAsRestructured(old, user.id, after.id, now), now, today);
+          const text =
+            after.restructureOf === null
+              ? `Your loan ${stored.loanNo} was released. Net proceeds: ${formatPeso(net)}. First payment due ${after.schedule[0]?.dueDate}.`
+              : `Your loan was restructured as ${stored.loanNo}. First payment due ${after.schedule[0]?.dueDate}.`;
+          const { name } = await getSettings(tx);
+          return { messages: [{ to: { type: 'client', id: after.clientId }, subject: name, text, channels: ['sms', 'email'] }] };
+        },
+      });
+      return detail(req.params.id);
     });
 
-    // ---------- requesting ----------
+    app.post('/loans/:id/payments', { schema: { tags: ['payments'], params, body: paymentSchema }, config: ACTION_LIMIT }, async (req) => {
+      const user = requireUser(req);
+      await runLoanAction(deps, user, req.params.id, {
+        prepare: (tx, stored) => receiptNumber(tx, stored.loan.branchId),
+        rule: (l, { now, today, prepared: receiptNo }) => postPayment(l, user, { ...req.body, receiptNo }, today, now),
+        effects: async ({ tx, after, stored, result, today }) => {
+          const p = after.payments[result.index]!;
+          const { name } = await getSettings(tx);
+          const balance = ledger(after, today).outstanding;
+          const text = result.closed
+            ? `Payment of ${formatPeso(p.amount)} received (${p.receiptNo}). Loan ${stored.loanNo} is fully paid. Thank you!`
+            : `Payment of ${formatPeso(p.amount)} received for loan ${stored.loanNo} (${p.receiptNo}). Balance: ${formatPeso(balance)}.`;
+          return { messages: [{ to: { type: 'client', id: after.clientId }, subject: name, text, channels: ['sms', 'email'] }] };
+        },
+      });
+      return detail(req.params.id);
+    });
 
     app.post(
-      '/loans',
-      { schema: { tags: ['loans'], body: loanRequestSchema }, config: { rateLimit: { max: 10, timeWindow: HOUR, keyGenerator: userKey } } },
-      async (req, reply) => {
+      '/loans/:id/payments/:index/remit',
+      { schema: { tags: ['payments'], params: paymentParams }, config: ACTION_LIMIT },
+      async (req) => {
         const user = requireUser(req);
-        const now = deps.clock();
-        const body = req.body;
-        const lender = await findByHandle(deps.db, body.lenderHandle);
-        if (!lender) throw invalid('Nobody on Lendify uses that handle');
-        if (lender.id === user.id) throw invalid('You cannot request a loan from yourself');
+        await runLoanAction(deps, user, req.params.id, { rule: (l, { now }) => remitPayment(l, user, req.params.index, now) });
+        return detail(req.params.id);
+      },
+    );
 
-        const standing = await standingOf(deps.db, user.id, now);
-        if (standing.user.defaulted) throw forbidden('You have a defaulted loan and cannot borrow again');
-        if (standing.limit.requiresCollateral && !body.collateral) {
-          throw invalid('Offer collateral until an administrator verifies your identity. Verified members can request unsecured loans.');
-        }
-        if (openRequestCount(user.id, standing.loans) >= OPEN_REQUESTS_MAX)
-          throw conflict('You have too many open requests. Cancel one or wait for a reply.');
-        if (body.amount > standing.limit.available) {
-          throw new DomainError(
-            'limit_exceeded',
-            `That is over your borrowing limit. You can request up to ${formatPeso(standing.limit.available)}.`,
-            {
-              max: standing.limit.max,
-              available: standing.limit.available,
-            },
-          );
-        }
+    app.post(
+      '/loans/:id/payments/:index/reverse',
+      { schema: { tags: ['payments'], params: paymentParams, body: reasonSchema }, config: ACTION_LIMIT },
+      async (req) => {
+        const user = requireUser(req);
+        await runLoanAction(deps, user, req.params.id, {
+          rule: (l, { now, today }) => reversePayment(l, user, req.params.index, req.body.reason, today, now),
+        });
+        return detail(req.params.id);
+      },
+    );
 
-        const loan = newLoan(randomUUID(), user.id, { ...body, lenderId: lender.id }, now);
-        const notices: Notice[] = [
-          {
-            userId: lender.id,
-            kind: 'loan_requested',
-            loanId: loan.id,
-            title: 'New loan request',
-            body: `${standing.user.displayName} asked you for a loan of ${formatPeso(loan.amount)}.`,
-            channels: ['sms', 'email'],
-          },
-        ];
+    app.post('/loans/:id/write-off', { schema: { tags: ['loans'], params }, config: ACTION_LIMIT }, async (req) => {
+      const user = requireUser(req);
+      const { writeOffDpd } = await getSettings(deps.db);
+      await runLoanAction(deps, user, req.params.id, { rule: (l, { now, today }) => writeOff(l, user, today, writeOffDpd, now) });
+      return detail(req.params.id);
+    });
+
+    app.post(
+      '/loans/:id/restructure',
+      {
+        schema: {
+          tags: ['loans'],
+          params,
+          body: z.object({
+            productId: id,
+            installments: z.number().int().min(1).max(260),
+            purpose: z.string().trim().max(500).default(''),
+          }),
+        },
+        config: ACTION_LIMIT,
+      },
+      async (req) => {
+        const user = requireCan(req, 'loan.restructure');
+        return toDetail(deps, await createRestructure(deps, user, req.params.id, req.body));
+      },
+    );
+
+    app.post('/loans/:id/foreclose', { schema: { tags: ['loans'], params }, config: ACTION_LIMIT }, async (req) => {
+      const user = requireUser(req);
+      await runLoanAction(deps, user, req.params.id, { rule: (l, { now }) => forecloseCollateral(l, user, now) });
+      return detail(req.params.id);
+    });
+
+    app.post('/loans/:id/notes', { schema: { tags: ['loans'], params, body: noteSchema }, config: ACTION_LIMIT }, async (req) => {
+      const user = requireUser(req);
+      await runLoanAction(deps, user, req.params.id, { rule: (l, { now }) => addNote(l, user, req.body.text, now) });
+      return detail(req.params.id);
+    });
+
+    app.put(
+      '/loans/:id/collector',
+      { schema: { tags: ['collections'], params, body: z.object({ collectorId: z.uuid().nullable() }) } },
+      async (req) => {
+        const user = requireCan(req, 'collections.assign');
+        const stored = await loadLoan(deps.db, user, req.params.id);
+        if (req.body.collectorId) {
+          const [c] = await deps.db
+            .select({ id: staff.id, branchId: staff.branchId })
+            .from(staff)
+            .where(and(eq(staff.id, req.body.collectorId), eq(staff.role, 'collector'), eq(staff.active, true)))
+            .limit(1);
+          if (!c || (c.branchId !== null && c.branchId !== stored.loan.branchId))
+            throw invalid('Choose an active collector of this branch');
+        }
         await deps.db.transaction(async (tx) => {
-          await insertLoan(tx, loan);
+          await setCollector(tx, stored.loan.id, req.body.collectorId);
+          await writeAudit(
+            tx,
+            [{ actorId: user.id, action: 'loan.collector_assigned', entityType: 'loan', entityId: stored.loan.id, data: { ...req.body } }],
+            new Date(deps.clock()),
+          );
+        });
+        return detail(req.params.id);
+      },
+    );
+
+    app.get(
+      '/loans/:id/payoff',
+      { schema: { tags: ['payments'], params, querystring: z.object({ date: civilDate.optional() }) } },
+      async (req) => {
+        const user = requireUser(req);
+        const { loan } = await loadLoan(deps.db, user, req.params.id);
+        if (loan.status !== 'active') throw conflict('Only active loans have a payoff amount');
+        return payoffQuote(loan, req.query.date ?? todayOf(deps));
+      },
+    );
+
+    // ---------- PDFs ----------
+
+    app.get('/loans/:id/documents.pdf', { schema: { tags: ['documents'], params } }, async (req, reply) => {
+      const user = requireUser(req);
+      const { loan, loanNo } = await loadLoan(deps.db, user, req.params.id);
+      if (!loan.termsHash || !loan.releaseDate) throw conflict('Prepare the documents first');
+      const client = await getClient(deps, user, loan.clientId);
+      const coMakers = await Promise.all(loan.coMakerIds.map((c) => getClient(deps, user, c)));
+      const bytes = await renderLoanDocuments({
+        settings: await getSettings(deps.db),
+        loan,
+        loanNo,
+        client: { name: client.name, address: client.address },
+        coMakers: coMakers.map((c) => ({ name: c.name, address: c.address })),
+      });
+      return pdf(reply, `${loanNo}-documents.pdf`, bytes);
+    });
+
+    app.get('/loans/:id/statement.pdf', { schema: { tags: ['documents'], params } }, async (req, reply) => {
+      const user = requireUser(req);
+      const { loan, loanNo } = await loadLoan(deps.db, user, req.params.id);
+      if (!loan.release) throw conflict('The loan has not been released');
+      const client = await getClientRow(deps.db, user, loan.clientId);
+      const bytes = await renderStatement({
+        settings: await getSettings(deps.db),
+        loanNo,
+        clientName: fullName(client),
+        loan,
+        ledger: ledger(loan, todayOf(deps)),
+      });
+      return pdf(reply, `${loanNo}-statement.pdf`, bytes);
+    });
+
+    app.get('/loans/:id/payments/:index/receipt.pdf', { schema: { tags: ['documents'], params: paymentParams } }, async (req, reply) => {
+      const user = requireUser(req);
+      const { loan, loanNo } = await loadLoan(deps.db, user, req.params.id);
+      const payment = loan.payments[req.params.index];
+      if (!payment) throw notFound('Payment not found');
+      const client = await getClientRow(deps.db, user, loan.clientId);
+      const names = await staffNames(deps.db, [payment.postedBy]);
+      const bytes = await renderReceipt({
+        settings: await getSettings(deps.db),
+        loanNo,
+        clientName: fullName(client),
+        payment,
+        balanceAfter: ledger({ ...loan, payments: loan.payments.filter((p) => p.index <= payment.index) }, payment.date).outstanding,
+        postedByName: names[payment.postedBy] ?? '',
+        verifyUrl: null,
+      });
+      return pdf(reply, `${payment.receiptNo}.pdf`, bytes);
+    });
+
+    // ---------- uploaded files ----------
+
+    app.post(
+      '/loans/:id/files',
+      {
+        schema: {
+          tags: ['documents'],
+          params,
+          querystring: z.object({ kind: z.enum(['signed_documents', 'government_id', 'payslip', 'collateral', 'other']) }),
+        },
+        config: ACTION_LIMIT,
+      },
+      async (req) => {
+        const user = requireUser(req);
+        const { loan } = await loadLoan(deps.db, user, req.params.id);
+        const file = await req.file({ limits: { fileSize: MAX_UPLOAD } });
+        if (!file) throw invalid('Attach a file');
+        if (!UPLOAD_TYPES.has(file.mimetype)) throw invalid('Upload a PDF or a JPEG, PNG or WebP image');
+        const body = await file.toBuffer();
+        const docId = randomUUID();
+        const key = `documents/${loan.id}/${docId}`;
+        await deps.storage.put(key, body, file.mimetype);
+        const now = new Date(deps.clock());
+        await deps.db.transaction(async (tx) => {
+          await tx.insert(documents).values({
+            id: docId,
+            loanId: loan.id,
+            clientId: loan.clientId,
+            kind: req.query.kind,
+            storageKey: key,
+            contentType: file.mimetype,
+            sha256: sha256Hex(body),
+            size: body.length,
+            uploadedBy: user.id,
+            createdAt: now,
+          });
           await writeAudit(
             tx,
             [
               {
                 actorId: user.id,
-                action: 'loan.requested',
+                action: 'document.uploaded',
                 entityType: 'loan',
                 entityId: loan.id,
-                data: { amount: loan.amount, lenderId: lender.id },
+                data: { documentId: docId, kind: req.query.kind, sha256: sha256Hex(body) },
               },
             ],
-            new Date(now),
+            now,
           );
-          await insertNotices(tx, notices, now);
         });
-        await queueMessages(deps, notices);
-        return reply.status(201).send({ id: loan.id });
+        return detail(loan.id);
       },
     );
 
-    // ---------- lifecycle ----------
-
-    app.post('/loans/:id/accept', { schema: { tags: ['loans'], params: loanParams }, config: ACTION_LIMIT }, async (req) => {
+    app.get('/files/:id', { schema: { tags: ['documents'], params } }, async (req, reply) => {
       const user = requireUser(req);
-      await runLoanAction(
-        deps,
-        user,
-        req.params.id,
-        (l, now) => accept(l, user.id, now, sha256Hex),
-        async ({ tx, after }) => [
-          {
-            userId: after.borrowerId,
-            kind: 'loan_accepted',
-            loanId: after.id,
-            title: 'Request accepted',
-            body: `${await nameOf(tx, user.id)} accepted your request for ${formatPeso(after.amount)}. Review and sign the agreement to activate it.`,
-            channels: ['sms', 'email'],
-          },
-        ],
-      );
-      return { ok: true };
-    });
-
-    app.post(
-      '/loans/:id/decline',
-      { schema: { tags: ['loans'], params: loanParams, body: reasonSchema }, config: ACTION_LIMIT },
-      async (req) => {
-        const user = requireUser(req);
-        await runLoanAction(
-          deps,
-          user,
-          req.params.id,
-          (l, now) => decline(l, user.id, req.body.reason, now),
-          async ({ tx, after }) => [
-            {
-              userId: after.borrowerId,
-              kind: 'loan_declined',
-              loanId: after.id,
-              title: 'Request declined',
-              body: `${await nameOf(tx, user.id)} declined your request for ${formatPeso(after.amount)}.${req.body.reason ? ` Reason: ${req.body.reason}` : ''}`,
-              channels: ['email'],
-            },
-          ],
-        );
-        return { ok: true };
-      },
-    );
-
-    app.post('/loans/:id/cancel', { schema: { tags: ['loans'], params: loanParams }, config: ACTION_LIMIT }, async (req) => {
-      const user = requireUser(req);
-      await runLoanAction(
-        deps,
-        user,
-        req.params.id,
-        (l, now) => cancel(l, user.id, now),
-        async ({ tx, after }) => [
-          {
-            userId: after.lenderId,
-            kind: 'loan_cancelled',
-            loanId: after.id,
-            title: 'Request withdrawn',
-            body: `${await nameOf(tx, user.id)} withdrew the request for ${formatPeso(after.amount)}.`,
-          },
-        ],
-      );
-      return { ok: true };
-    });
-
-    app.post(
-      '/loans/:id/sign',
-      { schema: { tags: ['loans'], params: loanParams, body: signSchema }, config: ACTION_LIMIT },
-      async (req) => {
-        const user = requireUser(req);
-        const { loan } = await runLoanAction(
-          deps,
-          user,
-          req.params.id,
-          (l, now) => sign(l, user.id, req.body.termsHash, now),
-          async ({ tx, after, result: activated }) => {
-            if (activated) {
-              return [after.borrowerId, after.lenderId].map((userId) => ({
-                userId,
-                kind: 'loan_activated',
-                loanId: after.id,
-                title: 'Loan is active',
-                body: `Both of you signed. The ${formatPeso(after.amount)} loan is now active.`,
-                channels: ['email' as const],
-              }));
-            }
-            const other = user.id === after.borrowerId ? after.lenderId : after.borrowerId;
-            return [
-              {
-                userId: other,
-                kind: 'signature_needed',
-                loanId: after.id,
-                title: 'Your signature is needed',
-                body: `${await nameOf(tx, user.id)} signed the agreement. Sign it to activate the loan.`,
-                channels: ['email'],
-              },
-            ];
-          },
-        );
-        return { status: loan.status };
-      },
-    );
-
-    app.post(
-      '/loans/:id/notes',
-      { schema: { tags: ['loans'], params: loanParams, body: noteSchema }, config: ACTION_LIMIT },
-      async (req) => {
-        const user = requireUser(req);
-        await runLoanAction(
-          deps,
-          user,
-          req.params.id,
-          (l, now) => addNote(l, user.id, req.body.note, now),
-          async ({ tx, after }) => [
-            {
-              userId: user.id === after.borrowerId ? after.lenderId : after.borrowerId,
-              kind: 'note_added',
-              loanId: after.id,
-              title: 'New note on a loan',
-              body: `${await nameOf(tx, user.id)}: ${req.body.note.slice(0, 140)}`,
-            },
-          ],
-        );
-        return { ok: true };
-      },
-    );
-
-    app.post('/loans/:id/default', { schema: { tags: ['loans'], params: loanParams }, config: ACTION_LIMIT }, async (req) => {
-      const user = requireUser(req);
-      await runLoanAction(
-        deps,
-        user,
-        req.params.id,
-        (l, now) => markDefaulted(l, user.id, now),
-        ({ tx, after }) => defaultEffects(tx, after, false),
-      );
-      return { ok: true };
-    });
-
-    app.post('/loans/:id/claim-collateral', { schema: { tags: ['loans'], params: loanParams }, config: ACTION_LIMIT }, async (req) => {
-      const user = requireUser(req);
-      await runLoanAction(
-        deps,
-        user,
-        req.params.id,
-        (l, now) => claimCollateral(l, user.id, now),
-        ({ tx, after }) => defaultEffects(tx, after, true),
-      );
-      return { ok: true };
-    });
-
-    // ---------- repayments ----------
-
-    app.post(
-      '/loans/:id/receipts',
-      { schema: { tags: ['repayments'], params: loanParams }, config: ACTION_LIMIT },
-      async (req, reply): Promise<UploadDto> => {
-        const user = requireUser(req);
-        const stored = await findLoan(deps.db, req.params.id);
-        if (!stored || stored.loan.borrowerId !== user.id) throw notFound('Loan not found');
-        const file = await req.file();
-        if (!file) throw invalid('Attach a receipt file');
-        if (!RECEIPT_TYPES.has(file.mimetype)) throw invalid('Receipts must be JPEG, PNG, WebP or PDF');
-        const body = await file.toBuffer();
-        if (file.file.truncated) throw invalid('Receipts must be 5 MB or smaller');
-        const key = `receipts/${stored.loan.id}/${randomUUID()}`;
-        const sha256 = sha256Hex(body);
-        await deps.storage.put(key, body, file.mimetype);
-        await deps.db.insert(uploads).values({
-          key,
-          ownerId: user.id,
-          loanId: stored.loan.id,
-          contentType: file.mimetype,
-          sha256,
-          size: body.length,
-          createdAt: new Date(deps.clock()),
-        });
-        reply.status(201);
-        return { key, sha256 };
-      },
-    );
-
-    app.post(
-      '/loans/:id/repayments',
-      {
-        schema: { tags: ['repayments'], params: loanParams, body: repaymentSchema },
-        config: { rateLimit: { max: 50, timeWindow: HOUR, keyGenerator: userKey } },
-      },
-      async (req, reply) => {
-        const user = requireUser(req);
-        const body = req.body;
-        let receiptSha256: string | null = null;
-        if (body.receiptKey) {
-          // Only a receipt this borrower uploaded for this loan; its fingerprint comes from the server, not the client
-          const [upload] = await deps.db
-            .select()
-            .from(uploads)
-            .where(and(eq(uploads.key, body.receiptKey), eq(uploads.ownerId, user.id), eq(uploads.loanId, req.params.id)))
-            .limit(1);
-          if (!upload) throw invalid('Upload the receipt again');
-          receiptSha256 = upload.sha256;
-        }
-        const { result: index } = await runLoanAction(
-          deps,
-          user,
-          req.params.id,
-          (l, now) => logRepayment(l, user.id, { ...body, receiptSha256 }, now),
-          async ({ tx, after }) => [
-            {
-              userId: after.lenderId,
-              kind: 'repayment_logged',
-              loanId: after.id,
-              title: 'Payment to review',
-              body: `${await nameOf(tx, user.id)} logged a payment of ${formatPeso(body.amount)}. Confirm it once it reaches you.`,
-              channels: ['email'],
-            },
-          ],
-        );
-        return reply.status(201).send({ index });
-      },
-    );
-
-    app.post(
-      '/loans/:id/repayments/:index/confirm',
-      { schema: { tags: ['repayments'], params: repaymentParams, body: noteSchema }, config: ACTION_LIMIT },
-      async (req) => {
-        const user = requireUser(req);
-        const { loan } = await runLoanAction(
-          deps,
-          user,
-          req.params.id,
-          (l, now) => confirmRepayment(l, user.id, req.params.index, req.body.note, now),
-          ({ tx, after, result }) => completionEffects(tx, after, result),
-        );
-        return { status: loan.status };
-      },
-    );
-
-    app.post(
-      '/loans/:id/repayments/:index/reject',
-      { schema: { tags: ['repayments'], params: repaymentParams, body: requiredReasonSchema }, config: ACTION_LIMIT },
-      async (req) => {
-        const user = requireUser(req);
-        await runLoanAction(
-          deps,
-          user,
-          req.params.id,
-          (l, now) => rejectRepayment(l, user.id, req.params.index, req.body.reason, now),
-          ({ after }) => [
-            {
-              userId: after.borrowerId,
-              kind: 'repayment_rejected',
-              loanId: after.id,
-              title: 'Payment rejected',
-              body: `The lender rejected a payment: ${req.body.reason}. If you did pay, you can contest it from the loan page.`,
-              channels: ['sms', 'email'],
-            },
-          ],
-        );
-        return { ok: true };
-      },
-    );
-
-    app.post(
-      '/loans/:id/repayments/:index/question',
-      { schema: { tags: ['repayments'], params: repaymentParams, body: requiredReasonSchema }, config: ACTION_LIMIT },
-      async (req) => {
-        const user = requireUser(req);
-        await runLoanAction(
-          deps,
-          user,
-          req.params.id,
-          (l, now) => questionRepayment(l, user.id, req.params.index, req.body.reason, now),
-          ({ after }) => [
-            {
-              userId: after.borrowerId,
-              kind: 'repayment_questioned',
-              loanId: after.id,
-              title: 'Your lender has a question',
-              body: req.body.reason,
-              channels: ['email'],
-            },
-          ],
-        );
-        return { ok: true };
-      },
-    );
-
-    app.post(
-      '/loans/:id/repayments/:index/contest',
-      { schema: { tags: ['repayments'], params: repaymentParams, body: requiredReasonSchema }, config: ACTION_LIMIT },
-      async (req) => {
-        const user = requireUser(req);
-        await runLoanAction(
-          deps,
-          user,
-          req.params.id,
-          (l, now) => contestRejection(l, user.id, req.params.index, req.body.reason, now),
-          ({ after }) => [
-            {
-              userId: after.lenderId,
-              kind: 'contest_opened',
-              loanId: after.id,
-              title: 'A rejected payment is being contested',
-              body: 'The borrower contested a payment you rejected. An administrator will review it; default actions are paused until then.',
-              channels: ['email'],
-            },
-          ],
-        );
-        return { ok: true };
-      },
-    );
-
-    app.get('/loans/:id/repayments/:index/receipt', { schema: { tags: ['repayments'], params: repaymentParams } }, async (req, reply) => {
-      const user = requireUser(req);
-      const stored = await findLoan(deps.db, req.params.id);
-      if (!stored || !viewerOf(stored.loan, user.id, isStaff(user))) throw notFound('Loan not found');
-      const key = stored.loan.repayments[req.params.index]?.receiptKey;
-      const file = key ? await deps.storage.get(key) : null;
-      if (!file) throw notFound('No receipt for this payment');
-      return reply
-        .header('Content-Type', file.contentType)
-        .header('Cache-Control', 'private, no-store')
-        .header('Content-Disposition', 'inline')
-        .send(file.body);
+      const [doc] = await deps.db.select().from(documents).where(eq(documents.id, req.params.id)).limit(1);
+      if (!doc?.loanId) throw notFound('File not found');
+      await loadLoan(deps.db, user, doc.loanId);
+      const file = await deps.storage.get(doc.storageKey);
+      if (!file) throw notFound('File not found');
+      reply.header('content-type', doc.contentType);
+      reply.header('content-disposition', 'inline');
+      reply.header('x-content-type-options', 'nosniff');
+      return file.body;
     });
   };

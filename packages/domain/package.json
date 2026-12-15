@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Loan rules: money, lifecycle, limits and validation. Pure functions, no I/O.",
+  "description": "Lending rules: products, schedules, disclosure, payments, delinquency, lifecycle and validation. Pure functions, no I/O.",
   "exports": {
     ".": "./src/index.ts"
   },

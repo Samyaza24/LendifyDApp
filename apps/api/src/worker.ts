@@ -1,6 +1,5 @@
-// The worker process: sends queued email/SMS and runs the daily sweep.
-// Same code and image as the API, started with `node dist/worker.js`.
-// Run as many copies as needed; pg-boss hands each job to exactly one.
+// Worker process: queued messages and the scheduled jobs (Manila time).
+// Same image as the API, started with `node dist/worker.js`; pg-boss hands each job to one worker.
 
 import { connect, createFieldCrypto } from '@lendify/db';
 import { loadConfig } from './config.ts';
@@ -8,7 +7,7 @@ import type { Deps } from './context.ts';
 import { handleMessage } from './jobs.ts';
 import { consoleMessenger, diskStorage, liveMessenger, s3Storage, type MessageJob } from './ports.ts';
 import { bossQueue, startBoss } from './queue.ts';
-import { runSweep } from './services/sweep.ts';
+import { runReminders, runSweep } from './services/sweep.ts';
 
 const config = loadConfig();
 const { db, close } = connect(config.DATABASE_URL, { max: 5 });
@@ -24,18 +23,25 @@ const deps: Deps = {
   storage: config.STORAGE_DRIVER === 's3' ? s3Storage(config) : diskStorage(config.STORAGE_DIR),
 };
 
-await boss.createQueue('sweep', { retryLimit: 3 });
-// 00:05 Manila time daily; pg-boss runs a schedule once even with several workers
-await boss.schedule('sweep', '5 0 * * *', null, { tz: 'Asia/Manila' });
+for (const [name, cron] of [
+  ['sweep', '5 0 * * *'],
+  ['reminders', '0 8 * * *'],
+] as const) {
+  await boss.createQueue(name, { retryLimit: 3 });
+  await boss.schedule(name, cron, null, { tz: 'Asia/Manila' });
+}
 
 await boss.work<MessageJob>('message.send', { batchSize: 10 }, async (jobs) => {
-  // A thrown error fails the batch and pg-boss retries it with backoff
   for (const job of jobs) await handleMessage(deps, job.data);
 });
 
 await boss.work('sweep', async () => {
-  const result = await runSweep(deps);
-  console.log(`sweep done: ${result.expired} expired, ${result.overdue} moved to overdue`);
+  const r = await runSweep(deps);
+  console.log(`sweep: ${r.loans} loans refreshed, promises ${r.promisesKept} kept / ${r.promisesBroken} broken`);
+});
+
+await boss.work('reminders', async () => {
+  console.log(`reminders: ${await runReminders(deps)} queued`);
 });
 
 console.log('worker started');

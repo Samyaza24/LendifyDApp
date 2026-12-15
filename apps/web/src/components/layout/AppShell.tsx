@@ -1,31 +1,18 @@
-import { Bell, HandCoins, Home, LayoutList, LogOut, Moon, Send, ShieldCheck, Sun, UserRound } from 'lucide-react';
+import { Bell, Home, LogOut, Moon, Sun } from 'lucide-react';
 import { useState, type ComponentType } from 'react';
 import { Link, NavLink, Outlet } from 'react-router';
-import { useLoans, useMe } from '../../api/hooks';
+import { useMe } from '../../api/hooks';
 import { useAuth, useSignedIn } from '../../lib/auth';
 import { cx } from '../../lib/cx';
-import { inviteLink } from '../../lib/format';
+import { ROLE } from '../../lib/labels';
 import { useTheme } from '../../lib/theme';
 import { ConfirmDialog } from '../ui/Dialog';
-import { CopyButton } from '../ui/misc';
 import { Logo, LogoMark } from './Logo';
 
 type NavItem = { to: string; label: string; icon: ComponentType<{ className?: string }>; badge?: number; end?: boolean };
 
 function useNavItems(): NavItem[] {
-  const me = useMe().data;
-  const loans = useLoans('open').data?.items ?? [];
-  const toRespond = loans.filter((l) => l.nextAction === 'respond').length;
-  const otherActions = loans.filter((l) => l.nextAction && l.nextAction !== 'respond').length;
-  const items: NavItem[] = [
-    { to: '/', label: 'Home', icon: Home, end: true },
-    { to: '/borrow', label: 'Borrow', icon: Send },
-    { to: '/lend', label: 'Lend', icon: HandCoins, badge: toRespond },
-    { to: '/loans', label: 'Loans', icon: LayoutList, badge: otherActions },
-    { to: '/profile', label: 'Profile', icon: UserRound },
-  ];
-  if (me && me.role !== 'user') items.push({ to: '/admin', label: 'Admin', icon: ShieldCheck });
-  return items;
+  return [{ to: '/', label: 'Home', icon: Home, end: true }];
 }
 
 function CountBadge({ n, className }: { n?: number; className?: string }) {
@@ -49,7 +36,7 @@ export function AppShell() {
   const { dark, toggle } = useTheme();
   const me = useMe().data ?? signedIn;
   const [confirmSignOut, setConfirmSignOut] = useState(false);
-  const name = me.displayName;
+  const name = me.name;
 
   return (
     <div className="min-h-dvh md:flex">
@@ -79,12 +66,7 @@ export function AppShell() {
         </nav>
         <div className="border-t border-line px-3 pt-4">
           <p className="truncate text-sm font-medium">{name}</p>
-          {me.handle && (
-            <div className="mt-1 flex items-center justify-between gap-2">
-              <span className="truncate text-xs text-muted">@{me.handle}</span>
-              <CopyButton text={inviteLink(me.handle)} label="Invite link" className="-mr-2" />
-            </div>
-          )}
+          <p className="mt-1 truncate text-xs text-muted">{ROLE[me.role]}</p>
           <button onClick={() => setConfirmSignOut(true)} className="mt-3 flex items-center gap-2 text-sm text-muted hover:text-fg">
             <LogOut className="size-4" /> Sign out
           </button>
@@ -157,7 +139,7 @@ export function AppShell() {
         open={confirmSignOut}
         onClose={() => setConfirmSignOut(false)}
         title="Sign out?"
-        body="You will need Internet Identity to sign back in."
+        body="You will need a new sign-in code to come back."
         confirmLabel="Sign out"
         onConfirm={() => void signOut()}
       />

@@ -1,34 +1,43 @@
-// Make an existing account an administrator, found by the phone or email it signs in with:
-//   npm run create-admin --workspace @lendify/api -- +639171234567
-import { connect, createFieldCrypto, userPrivate, users, writeAudit } from '@lendify/db';
-import { eq } from 'drizzle-orm';
+// Create the first administrator (no branch, full access):
+//   npm run create-admin -- "Maria Santos" +639171234567
+import { connect, createFieldCrypto } from '@lendify/db';
+import { contactSchema } from '@lendify/domain';
 import { loadConfig } from '../config.ts';
+import type { Deps } from '../context.ts';
+import { consoleMessenger, memoryStorage, type Queue } from '../ports.ts';
+import { createStaff } from '../services/staff.ts';
 
-const contact = process.argv[2];
-if (!contact) {
-  console.error('Usage: create-admin <phone or email the person signs in with>');
+const [name, destination] = process.argv.slice(2);
+const contact = contactSchema.safeParse({ channel: destination?.includes('@') ? 'email' : 'sms', destination });
+if (!name || !contact.success) {
+  console.error('Usage: create-admin "<full name>" <+639XXXXXXXXX or email>');
   process.exit(1);
 }
 const config = loadConfig();
 const { db, close } = connect(config.DATABASE_URL, { max: 1 });
-const crypto = createFieldCrypto(config.ENCRYPTION_KEY, config.LOOKUP_KEY);
-const [row] = await db
-  .select({ userId: userPrivate.userId })
-  .from(userPrivate)
-  .where(eq(userPrivate.contactLookup, crypto.lookup(contact)))
-  .limit(1);
-if (!row) {
-  console.error('No account signs in with that contact. Ask the person to sign up first.');
+const noQueue: Queue = { send: async () => undefined };
+const deps: Deps = {
+  config,
+  db,
+  crypto: createFieldCrypto(config.ENCRYPTION_KEY, config.LOOKUP_KEY),
+  clock: Date.now,
+  messenger: consoleMessenger(console),
+  queue: noQueue,
+  storage: memoryStorage(),
+};
+try {
+  const admin = await createStaff(deps, null, {
+    name,
+    role: 'admin',
+    branchId: null,
+    approvalLimit: null,
+    contact: contact.data,
+    active: true,
+  });
+  console.log(`Administrator ${admin.name} created (${admin.id}). Sign in with ${contact.data.destination}.`);
+} catch (e) {
+  console.error((e as Error).message);
+  process.exitCode = 1;
+} finally {
   await close();
-  process.exit(1);
 }
-await db.transaction(async (tx) => {
-  await tx.update(users).set({ role: 'admin' }).where(eq(users.id, row.userId));
-  await writeAudit(
-    tx,
-    [{ actorId: null, action: 'user.role_changed', entityType: 'user', entityId: row.userId, data: { role: 'admin', via: 'cli' } }],
-    new Date(),
-  );
-});
-console.log(`User ${row.userId} is now an administrator.`);
-await close();

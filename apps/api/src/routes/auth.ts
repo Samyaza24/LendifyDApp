@@ -3,7 +3,7 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { endSession, requestCode, startSession, verifyCode } from '../auth.ts';
 import type { Deps } from '../context.ts';
-import { me } from '../services/users.ts';
+import { me } from '../services/staff.ts';
 
 const FIFTEEN_MIN = 15 * 60_000;
 
@@ -13,10 +13,11 @@ export const authRoutes =
     app.post(
       '/auth/code',
       {
-        schema: { body: contactSchema, tags: ['auth'], summary: 'Send a sign-in code by SMS or email' },
+        schema: { body: contactSchema, tags: ['auth'], summary: 'Send a sign-in code to a staff member' },
         config: {
-          // Per destination, so nobody can flood one person's phone
           rateLimit: {
+            // After body parsing, so the key is the destination rather than one shared bucket
+            hook: 'preHandler',
             max: 5,
             timeWindow: FIFTEEN_MIN,
             keyGenerator: (req) => `code:${deps.crypto.lookup((req.body as { destination?: string })?.destination ?? '')}`,
@@ -34,27 +35,20 @@ export const authRoutes =
       {
         schema: {
           tags: ['auth'],
-          summary: 'Check a code and sign in (creates the account on first sign-in)',
           body: z.object({
             contact: contactSchema,
             code: z
               .string()
               .trim()
               .regex(/^\d{6}$/, 'Enter the 6-digit code'),
-            signup: z
-              .object({
-                displayName: z.string().trim().min(1, 'Enter your name').max(100),
-                acceptTerms: z.literal(true, { error: 'Accept the terms and privacy notice to continue' }),
-              })
-              .optional(),
           }),
         },
         config: { rateLimit: { max: 20, timeWindow: FIFTEEN_MIN } },
       },
       async (req, reply) => {
-        const { userId } = await verifyCode(deps, req.body);
-        await startSession(deps, reply, userId, req.headers['user-agent']);
-        return me(deps, userId);
+        const staffId = await verifyCode(deps, req.body.contact, req.body.code);
+        await startSession(deps, reply, staffId, req.headers['user-agent']);
+        return me(deps, staffId);
       },
     );
 
