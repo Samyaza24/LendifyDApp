@@ -1,3 +1,4 @@
+import { mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/node-postgres';
@@ -38,7 +39,9 @@ export async function openPglite(databaseUrl: string): Promise<Connection> {
   const { drizzle: pgliteDrizzle } = await import('drizzle-orm/pglite');
   const { migrate: pgliteMigrate } = await import('drizzle-orm/pglite/migrator');
   const dir = databaseUrl.replace(/^pglite:(\/\/)?/, '');
-  const client = dir === 'memory' || dir === '' ? new PGlite() : new PGlite(dir);
+  const inMemory = dir === 'memory' || dir === '';
+  if (!inMemory) mkdirSync(dir, { recursive: true });
+  const client = inMemory ? new PGlite() : new PGlite(dir);
   const db = pgliteDrizzle({ client, schema });
   await pgliteMigrate(db, { migrationsFolder: MIGRATIONS_DIR });
   return { db: db as unknown as Db, close: () => client.close() };
