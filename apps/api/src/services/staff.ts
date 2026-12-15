@@ -41,9 +41,10 @@ export async function me(deps: Deps, staffId: string): Promise<MeDto> {
   return { ...dto, unreadNotifications: unread?.n ?? 0 };
 }
 
-export async function listStaff(deps: Deps): Promise<StaffDto[]> {
+/** Full contacts only for administrators; everyone else sees them masked */
+export async function listStaff(deps: Deps, fullContacts: boolean): Promise<StaffDto[]> {
   const rows = await deps.db.select().from(staff).orderBy(asc(staff.name));
-  return rows.map((r) => toStaffDto(deps, r, true));
+  return rows.map((r) => toStaffDto(deps, r, fullContacts));
 }
 
 export async function staffNames(db: Db, ids: (string | null | undefined)[]): Promise<Record<string, string>> {

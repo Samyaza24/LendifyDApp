@@ -1,4 +1,4 @@
-import { branchSchema, notFound, settingsSchema, staffSchema } from '@lendify/domain';
+import { branchSchema, can, notFound, settingsSchema, staffSchema } from '@lendify/domain';
 import { auditLog, branches, verifyAuditChain, writeAudit } from '@lendify/db';
 import { and, asc, desc, eq, lt } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
@@ -66,8 +66,8 @@ export const adminRoutes =
     });
 
     app.get('/staff', { schema: { tags: ['admin'] } }, async (req) => {
-      requireUser(req);
-      return listStaff(deps);
+      const user = requireUser(req);
+      return listStaff(deps, can(user.role, 'staff.manage'));
     });
 
     app.post('/staff', { schema: { tags: ['admin'], body: staffSchema } }, async (req) => {

@@ -1,127 +1,121 @@
 # Lendify
 
-Lendify records loans between people. A borrower asks one specific lender for a loan, both sign the same terms, the
-borrower logs each payment and the lender confirms it. Both always see the same balance and history.
+Loan management for a Philippine lending company: loan products, applications, credit review and approval,
+Truth in Lending disclosure and signing, release, payments and field collections, delinquency, restructuring,
+write-off, reports, and a client portal. Every change is recorded in a tamper-evident audit log whose fingerprints are
+published on a public blockchain, so anyone holding a receipt or loan document can check it was not altered.
 
-> **Lendify keeps the record; it does not move money.** Payments happen directly between the two people (bank
-> transfer, GCash, cash). Collateral is recorded, not held.
+> Lendify records the money that moves; it does not move it. Releases and payments happen by cash, bank or e-wallet and
+> are recorded by staff.
 
 ## Stack
 
 | Part | Tech |
 | --- | --- |
 | Web | React 19, TypeScript, Tailwind CSS 4, React Router, TanStack Query, Vite |
-| API | Fastify 5 (TypeScript), zod-validated routes, OpenAPI at `/api/docs` in development |
-| Worker | Same codebase as the API, second process: pg-boss queue for email/SMS and the daily sweep |
-| Data | PostgreSQL 16 via Drizzle ORM; personal fields encrypted (AES-256-GCM); hash-chained audit log |
-| Tests | Vitest. API and database tests run on PGlite (in-process Postgres, no Docker needed) |
+| API | Fastify 5, zod-validated routes, OpenAPI at `/api/docs` in development |
+| Worker | Same codebase as the API, second process: pg-boss queue for SMS/email and the nightly jobs |
+| Data | PostgreSQL 16 via Drizzle ORM; client personal data encrypted (AES-256-GCM); hash-chained audit log |
+| Chain | viem; audit Merkle roots published on Base (an Ethereum L2) |
+| Tests | Vitest (domain, database, API workflows on PGlite) and Playwright (browser, end to end) |
 
 ```text
 apps/api          API server (src/server.ts) and worker (src/worker.ts)
-apps/web          Web app
-packages/domain   Loan rules: money, lifecycle, limits, validation. Pure functions, shared by API and web.
-packages/db       Schema, migrations, encryption, audit log, loan repository
-infra/            docker-compose for local Postgres and Redis
+apps/web          Staff back office, client portal (/portal) and public verification (/verify/:code)
+packages/domain   Lending rules: products, schedules, disclosure, payments, delinquency, roles, lifecycle
+packages/db       Schema, migrations, encryption, audit log, repositories
+e2e/              Playwright end-to-end test
 ```
 
-The version that ran on the Internet Computer is kept on the git tag `icp-final`.
+Earlier versions are on git tags: `icp-final` (Internet Computer) and `p2p-final` (person-to-person lending).
 
 ## How a loan works
 
 ```text
-pending --lender accepts--> funded --both sign--> active --fully repaid--> completed
-   |  '-- 30 days, no answer --> expired            |-- past due date --> overdue (still accepts payments)
-   |-- borrower withdraws --> cancelled             '-- lender marks / claims collateral --> defaulted
-   '-- lender declines ----> declined
+draft --submit--> submitted --approve--> approved --prepare documents, client signs--> for_release
+for_release --cashier releases--> active --fully paid--> closed
+submitted --reject--> rejected      draft…for_release --cancel--> cancelled
+active --restructure released--> restructured      active --past the write-off threshold--> written_off
 ```
 
-- The term starts when the lender accepts. Interest is simple interest on the principal:
-  `amount × rate × days / 365`, rounded to the nearest centavo. All amounts are stored as integer centavos.
-- When the lender accepts, the terms are fingerprinted (SHA-256). Each person signs that fingerprint, so nobody signs
-  terms they were not shown. A PDF of the agreement is available to both.
-- After the due date, a late charge accrues per full day at the loan rate + 5% a year. A daily job (00:05 Manila time)
-  moves overdue loans and expires unanswered requests.
-- The lender confirms, rejects or asks about each logged payment. A borrower can **contest** a rejection; an
-  administrator decides, and the loan cannot be defaulted while a contest is open.
-- The lender can claim collateral 7 days after the due date.
-
-### Limits and score
-
-- Everyone starts **unverified**: ₱5,000 across open requests and loans, collateral required.
-- Staff verify identities outside the app; each verification records who checked, how, what they saw and when it
-  expires. Verified limits grow with the number of **distinct verified lenders** repaid in full on a loan of at least
-  ₱1,000: ₱15,000 → ₱50,000 (1–2) → ₱100,000 (3–4) → ₱250,000 (5–9) → ₱500,000 (10+). Repaying many small loans to
-  the same account does not count.
-- Credit score starts at 500: +50 per repaid loan, +20 more if it was repaid by the due date (once per loan), −30 when a
-  loan goes overdue, −100 on default. A default blocks new borrowing.
+- **Products** set the terms: monthly rate (add-on or diminishing balance), weekly, semi-monthly or monthly payments,
+  amount and term ranges, fees deducted from proceeds (percent, fixed, or per bracket for documentary stamp tax),
+  penalty rate, grace days and cap, early payoff rule, collateral and co-maker requirements. Each loan keeps a copy of
+  its product's terms.
+- **Approval** is maker-checker: whoever prepared a loan cannot approve it, and each approver has a limit. Secured loans
+  need an appraisal within the product's loan-to-value limit.
+- **Documents** (disclosure statement with effective interest rate, agreement, collateral annex) are prepared for a
+  release date. The terms, including the schedule, are fingerprinted (SHA-256); signing records that fingerprint, so
+  release on another date needs new documents.
+- **Payments** go to penalty, then interest, then principal, oldest installment first. Penalties accrue only on overdue
+  amounts after the grace period. Collectors' field collections stay "for remittance" until a cashier receives them.
+  Mistakes are reversed with a reason, never deleted.
+- **Nightly jobs** (Manila time): refresh balances and days past due and settle promises to pay (00:05), anchor new audit
+  entries on the blockchain (00:30), send due reminders (08:00). Client messages are held outside 8am–9pm.
 
 ## Running locally
 
-Needs Node 22+ and Docker (for Postgres).
+Needs Node 22.22+ or 24.15+.
+
+**Without Docker (lite mode):** the API runs on in-process Postgres; no worker needed.
 
 ```bash
-npm install            # always from the repo root (see Troubleshooting)
-npm run setup:env      # creates .env with fresh local keys
-npm run services       # starts Postgres and Redis in Docker
-npm run db:migrate     # creates the tables
-npm run dev            # web on http://localhost:3000, API on :4000, worker
+npm ci
+npm run setup:env                                    # creates .env with fresh local keys
+# in .env: DATABASE_URL=pglite:.data/pg  and  LITE_ADMIN="Your Name|+639171234567"
+npm run dev:lite --workspace @lendify/api            # API on :4000, creates the administrator once
+npm run dev --workspace @lendify/web                 # web on http://localhost:3000
 ```
 
-Sign in with any email or a `+639…` number. In development, codes are **printed in the API's log** instead of being
-sent (`MESSENGER=console`).
+Sign-in codes are printed in the API log (`MESSENGER=console`). Nightly jobs run from Admin › Audit & blockchain.
 
-Make yourself an administrator after signing up once:
+**With Docker (full stack):**
 
 ```bash
-npm run create-admin --workspace @lendify/api -- you@example.com
+npm run services                                     # Postgres and Redis
+npm run db:migrate
+npm run create-admin -- "Your Name" +639171234567
+npm run dev                                          # web, API and worker
 ```
 
 ## Tests and checks
 
 ```bash
-npm test               # domain, database and API integration tests (no Docker needed)
-npm run typecheck
-npm run lint
-npm run format:check
-npm run build
+npm test               # domain, database and API workflow tests (no Docker)
+npm run e2e            # browser end to end (Playwright; starts the API in lite mode and the web app)
+npm run typecheck && npm run lint && npm run format:check && npm run build
+npm run check:lock     # package-lock.json still has every platform binary
 ```
 
-The API tests use a controllable clock, so overdue loans, defaults, collateral claims, expiry and session timeouts are
-all tested. CI (`.github/workflows/ci.yml`) runs all of the above, boots the API and worker against a real Postgres, and
-builds the Docker image.
+CI runs all of these, boots the API and worker against a real Postgres, and builds the Docker image.
 
 ## Deploying
 
 - **API and worker:** one Docker image (`Dockerfile`), two processes: `node dist/server.js` (runs migrations, then
-  serves) and `node dist/worker.js`. Run several API instances behind a load balancer; set `REDIS_URL` so rate limits
-  are shared. Workers can scale too: each job runs once.
-- **Web:** `npm run build --workspace @lendify/web`, then serve `apps/web/dist` from a CDN with `/api/*` routed to the
-  API on the same domain (the session cookie and CSRF check expect one origin). Fall back to `index.html` for unknown
-  paths.
+  serves) and `node dist/worker.js`. Set `REDIS_URL` so rate limits are shared across API instances.
+- **Web:** build `apps/web` and serve `dist` from a CDN with `/api/*` routed to the API on the same domain. Fall back to
+  `index.html` for unknown paths.
 - **Database:** managed PostgreSQL 16 with point-in-time recovery.
-- **Secrets:** see `.env.example`. `ENCRYPTION_KEY` must be backed up: without it, stored personal data cannot be read.
-  Production refuses to start without live SMS/email keys, S3 storage and Redis.
+- **Blockchain:** `CHAIN_DRIVER=evm`, `CHAIN_RPC_URL`, `CHAIN_ID` (8453 Base, 84532 Base Sepolia) and
+  `CHAIN_PRIVATE_KEY` for a wallet holding a little ETH for fees (about one transaction a day).
+- **Secrets:** see `.env.example`. Back up `ENCRYPTION_KEY`: without it, client personal data cannot be read.
+  Production refuses to start without live SMS/email, S3 storage, Redis and a real chain (or none).
 
 ## Security and privacy
 
-- Every route checks the caller. People who are not party to a loan get "not found", not even confirmation that it
-  exists. Staff routes need the support or admin role.
-- Sessions are httpOnly cookies (30 days, 7 days idle); only a hash of the token is stored. Changes need an `x-csrf`
-  header, which other sites cannot send.
-- Sign-in codes are 6 digits, valid 10 minutes, 5 attempts, rate-limited per destination, stored only as a peppered hash.
-- Contact details, employment, income and bank account are encrypted in the database. Contacts are found by keyed hash.
-- Every change is in the audit log. Each entry includes the hash of the previous one, so editing or deleting history is
-  detectable; admins can run the check from the Admin page.
-- People can download all their data and delete their account (Data Privacy Act). Deleting erases personal details and
-  keeps loan records under "Deleted user".
-- The privacy notice and terms in the app are **drafts for legal review**.
+- Staff are created by an administrator and sign in with a one-time code; each staff member sees only their branch
+  (staff without a branch see all). Permissions come from the role (`packages/domain/src/roles.ts`).
+- Clients sign in to the portal with a code sent to their registered number and see only their own loans. Staff and
+  client codes and sessions are separate.
+- Sessions are httpOnly cookies (staff 12 hours, client 7 days) stored only as a hash. Changes need an `x-csrf` header.
+- Client birth date, address, contact, IDs, employer and income are encrypted; names stay searchable.
+- The audit log chains every entry to the previous one; Admin › Audit & blockchain checks the chain. Public verification
+  pages show only fingerprints, dates and amounts, never names.
+- Agreement wording, privacy notice and terms are **drafts for the company's counsel**.
 
 ## Troubleshooting
 
-- **"Cannot find native binding" from Vite or Vitest:** npm's optional-dependency bug removed a platform binary. Delete
-  `node_modules` and `package-lock.json` and run `npm install` from the repo root. Avoid `npm install -w <workspace>`.
+- **"Cannot find native binding" from Vite or Vitest**, or `npm run check:lock` fails: npm 11 drops platform binaries
+  when it rewrites `package-lock.json` (npm/cli#4828). Restore the lockfile from git and install with npm 12+
+  (`npx npm@12 install`), then `npm ci`.
 - **API says the configuration is invalid:** run `npm run setup:env`, or compare `.env` with `.env.example`.
-
-## Status
-
-See `TODO.md` for what is done and what is left before launch.

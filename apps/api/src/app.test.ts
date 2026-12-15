@@ -276,6 +276,10 @@ describe('access', () => {
     const noCsrf = await h.app.inject({ method: 'POST', url: '/api/auth/code', payload: { channel: 'sms', destination: '+639990000000' } });
     expect(noCsrf.statusCode).toBe(403);
 
+    // Only administrators see staff contacts in full
+    const asOfficer = (await o.officer.get('/staff')).json.find((s: { id: string }) => s.id === o.cashier.id);
+    expect(asOfficer.contact.value).toMatch(/^\+639•••••\d{3}$/);
+
     // Deactivated staff lose their session
     const staff = (await o.admin.get('/staff')).json.find((s: { id: string }) => s.id === o.cashier.id);
     await o.admin.put(`/staff/${o.cashier.id}`, { ...staff, contact: { channel: 'sms', destination: staff.contact.value }, active: false });
