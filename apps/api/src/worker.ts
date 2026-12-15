@@ -5,7 +5,7 @@ import { connect, createFieldCrypto } from '@lendify/db';
 import { loadConfig } from './config.ts';
 import type { Deps } from './context.ts';
 import { handleMessage } from './jobs.ts';
-import { chainFor, consoleMessenger, diskStorage, liveMessenger, s3Storage, type MessageJob } from './ports.ts';
+import { chainFor, diskStorage, messengerFor, s3Storage, type MessageJob } from './ports.ts';
 import { bossQueue, startBoss } from './queue.ts';
 import { runAnchor } from './services/anchor.ts';
 import { runReminders, runSweep } from './services/sweep.ts';
@@ -19,7 +19,7 @@ const deps: Deps = {
   db,
   crypto: createFieldCrypto(config.ENCRYPTION_KEY, config.LOOKUP_KEY),
   clock: Date.now,
-  messenger: config.MESSENGER === 'live' ? liveMessenger(config) : consoleMessenger(console),
+  messenger: messengerFor(config, console),
   queue: bossQueue(boss),
   storage: config.STORAGE_DRIVER === 's3' ? s3Storage(config) : diskStorage(config.STORAGE_DIR),
   chain: await chainFor(config),

@@ -12,22 +12,22 @@ import { cx } from '../../lib/cx';
 const points = [
   {
     icon: FileSignature,
-    title: 'Clear agreements',
-    body: 'Amount, interest and due date are fixed when the lender accepts, and both of you sign the same terms.',
+    title: 'From application to release',
+    body: 'Loan products, credit review, approval limits, Truth in Lending disclosure and signing in one workflow.',
   },
   {
     icon: ReceiptText,
-    title: 'A shared repayment record',
-    body: 'Log each payment you make; your lender confirms it. Both of you see the same balance.',
+    title: 'Payments and collections',
+    body: 'Receipts, field remittances, days past due, reminders and the collections queue, always up to date.',
   },
   {
     icon: ShieldCheck,
-    title: 'Private by default',
-    body: 'Only you and the person you are dealing with can see a loan. Your contact details are encrypted.',
+    title: 'Tamper-evident records',
+    body: 'Every change is chained in the audit log and anchored on a public blockchain. Client data is encrypted.',
   },
 ];
 
-type Step = 'contact' | 'code' | 'signup';
+type Step = 'contact' | 'code';
 
 /** "09171234567" or "+63 917 123 4567" -> "+639171234567" */
 function normalisePhone(raw: string): string {
@@ -43,8 +43,7 @@ export function SignIn({ notice, returnTo }: { notice?: string; returnTo: string
   const [channel, setChannel] = useState<ContactBody['channel']>('sms');
   const [destination, setDestination] = useState('');
   const [code, setCode] = useState('');
-  const [name, setName] = useState('');
-  const [accepted, setAccepted] = useState(false);
+
   const [step, setStep] = useState<Step>('contact');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -75,14 +74,7 @@ export function SignIn({ notice, returnTo }: { notice?: string; returnTo: string
 
   const checkCode = () =>
     run(async () => {
-      const outcome = await verify(contact(), code);
-      if (outcome === 'signup_required') setStep('signup');
-      else finish();
-    });
-
-  const createAccount = () =>
-    run(async () => {
-      await verify(contact(), code, { displayName: name.trim(), acceptTerms: true });
+      await verify(contact(), code);
       finish();
     });
 
@@ -93,10 +85,8 @@ export function SignIn({ notice, returnTo }: { notice?: string; returnTo: string
         <div className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center py-12">
           {step === 'contact' && (
             <>
-              <h1 className="text-3xl font-semibold tracking-tight">Lend and borrow with people you know</h1>
-              <p className="mt-3 text-muted">
-                Lendify keeps the agreement and the repayment record. The money moves however you like: bank transfer, GCash or cash.
-              </p>
+              <h1 className="text-3xl font-semibold tracking-tight">Staff sign-in</h1>
+              <p className="mt-3 text-muted">Use the mobile number or email your administrator registered for you.</p>
             </>
           )}
           {step === 'code' && (
@@ -105,12 +95,6 @@ export function SignIn({ notice, returnTo }: { notice?: string; returnTo: string
               <p className="mt-2 text-muted">
                 We sent a 6-digit code to <span className="font-medium text-fg">{contact().destination}</span>. It expires in 10 minutes.
               </p>
-            </>
-          )}
-          {step === 'signup' && (
-            <>
-              <h1 className="text-2xl font-semibold tracking-tight">Welcome to Lendify</h1>
-              <p className="mt-2 text-muted">Tell us your name to finish creating your account.</p>
             </>
           )}
 
@@ -183,7 +167,7 @@ export function SignIn({ notice, returnTo }: { notice?: string; returnTo: string
               <Button type="submit" size="lg" className="w-full" loading={busy} disabled={!destination.trim()}>
                 Send me a code
               </Button>
-              <p className="text-center text-xs text-muted">No password. New here? The same code creates your account.</p>
+              <p className="text-center text-xs text-muted">No password. Codes are sent only to registered staff.</p>
             </form>
           )}
 
@@ -229,52 +213,6 @@ export function SignIn({ notice, returnTo }: { notice?: string; returnTo: string
                   Send a new code
                 </button>
               </div>
-            </form>
-          )}
-
-          {step === 'signup' && (
-            <form
-              className="mt-8 space-y-4"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void createAccount();
-              }}
-            >
-              <Field label="Your name" hint="Shown to the people you lend to or borrow from">
-                {(p) => (
-                  <Input
-                    {...p}
-                    autoComplete="name"
-                    maxLength={100}
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    autoFocus
-                    required
-                  />
-                )}
-              </Field>
-              <label className="flex items-start gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={accepted}
-                  onChange={(e) => setAccepted(e.target.checked)}
-                  className="mt-0.5 size-4 accent-[var(--accent)]"
-                />
-                <span>
-                  I agree to the{' '}
-                  <Link to="/terms" target="_blank" className="text-accent underline">
-                    terms
-                  </Link>{' '}
-                  and the{' '}
-                  <Link to="/privacy" target="_blank" className="text-accent underline">
-                    privacy notice
-                  </Link>
-                  , including how Lendify keeps my contact details.
-                </span>
-              </label>
-              <Button type="submit" size="lg" className="w-full" loading={busy} disabled={!name.trim() || !accepted}>
-                Create my account
-              </Button>
             </form>
           )}
         </div>

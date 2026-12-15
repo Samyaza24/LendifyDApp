@@ -71,6 +71,24 @@ jobs:
       - if: failure()
         run: cat apps/api/api.log apps/api/worker.log || true
 
+  e2e:
+    name: End-to-end (browser)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run e2e
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-traces
+          path: test-results/
+
   image:
     name: Docker image builds
     runs-on: ubuntu-latest

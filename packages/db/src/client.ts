@@ -27,6 +27,23 @@ export function connect(databaseUrl: string, options: { max?: number } = {}): Co
   return { db, close: () => pool.end() };
 }
 
+export const isPglite = (databaseUrl: string) => databaseUrl.startsWith('pglite:');
+
+/**
+ * Local development without Docker: in-process Postgres (PGlite), migrated on open.
+ * `pglite://memory` is discarded on exit; `pglite:<dir>` persists to a folder. Single process only.
+ */
+export async function openPglite(databaseUrl: string): Promise<Connection> {
+  const { PGlite } = await import('@electric-sql/pglite');
+  const { drizzle: pgliteDrizzle } = await import('drizzle-orm/pglite');
+  const { migrate: pgliteMigrate } = await import('drizzle-orm/pglite/migrator');
+  const dir = databaseUrl.replace(/^pglite:(\/\/)?/, '');
+  const client = dir === 'memory' || dir === '' ? new PGlite() : new PGlite(dir);
+  const db = pgliteDrizzle({ client, schema });
+  await pgliteMigrate(db, { migrationsFolder: MIGRATIONS_DIR });
+  return { db: db as unknown as Db, close: () => client.close() };
+}
+
 export async function migrateDatabase(databaseUrl: string): Promise<void> {
   const pool = new pg.Pool({ connectionString: databaseUrl, max: 1 });
   try {

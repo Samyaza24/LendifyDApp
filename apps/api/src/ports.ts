@@ -1,7 +1,7 @@
 // The outside world, behind small interfaces so tests and local development
 // run without SMS, email or cloud storage accounts.
 
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import type { FastifyBaseLogger } from 'fastify';
@@ -56,6 +56,23 @@ export function consoleMessenger(log: FastifyBaseLogger | Console): Messenger {
       log.info(`[email to ${to}] ${subject}: ${text}`);
     },
   };
+}
+
+/** Appends each message as a JSON line (end-to-end tests read sign-in codes from it) */
+export function fileMessenger(file: string): Messenger {
+  const append = async (entry: Record<string, string>) => {
+    await mkdir(path.dirname(path.resolve(file)), { recursive: true });
+    await appendFile(file, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
+  };
+  return {
+    sendSms: (to, text) => append({ channel: 'sms', to, text }),
+    sendEmail: (to, subject, text) => append({ channel: 'email', to, subject, text }),
+  };
+}
+
+export function messengerFor(config: Config, log: FastifyBaseLogger | Console): Messenger {
+  if (config.MESSENGER === 'live') return liveMessenger(config);
+  return config.MESSENGER === 'file' ? fileMessenger(config.MESSAGE_LOG) : consoleMessenger(log);
 }
 
 /** Semaphore (Philippine SMS) and Resend (email), over plain HTTPS */

@@ -34,7 +34,9 @@ const schema = z
     S3_SECRET_ACCESS_KEY: z.string().optional(),
 
     /** console: print codes and messages to the log (development only) */
-    MESSENGER: z.enum(['console', 'live']).default('console'),
+    MESSENGER: z.enum(['console', 'file', 'live']).default('console'),
+    /** file messenger: append messages as JSON lines here (end-to-end tests) */
+    MESSAGE_LOG: z.string().default('.data/messages.jsonl'),
     SEMAPHORE_API_KEY: z.string().optional(),
     SMS_SENDER_NAME: z.string().default('LENDIFY'),
     RESEND_API_KEY: z.string().optional(),

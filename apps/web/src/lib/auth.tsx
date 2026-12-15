@@ -5,20 +5,14 @@ import type { MeDto } from '@lendify/api/dto';
 import type { ContactBody } from '@lendify/domain';
 import { useQueryClient } from '@tanstack/react-query';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ApiError, SESSION_ENDED, api } from './api';
+import { SESSION_ENDED, api } from './api';
 
 type AuthState = { status: 'loading' } | { status: 'signed-out'; notice?: string } | { status: 'signed-in'; me: MeDto };
-
-export interface Signup {
-  displayName: string;
-  acceptTerms: true;
-}
 
 type AuthContextValue = {
   state: AuthState;
   requestCode: (contact: ContactBody) => Promise<void>;
-  /** Resolves to 'signup_required' when the code is right but this is a new person */
-  verify: (contact: ContactBody, code: string, signup?: Signup) => Promise<'ok' | 'signup_required'>;
+  verify: (contact: ContactBody, code: string) => Promise<void>;
   signOut: (notice?: string) => Promise<void>;
 };
 
@@ -43,15 +37,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const requestCode = useCallback((contact: ContactBody) => api.post<void>('/auth/code', contact), []);
 
-  const verify = useCallback(async (contact: ContactBody, code: string, signup?: Signup) => {
-    try {
-      const me = await api.post<MeDto>('/auth/verify', { contact, code, signup });
-      setState({ status: 'signed-in', me });
-      return 'ok' as const;
-    } catch (e) {
-      if (e instanceof ApiError && e.kind === 'signup_required') return 'signup_required' as const;
-      throw e;
-    }
+  const verify = useCallback(async (contact: ContactBody, code: string) => {
+    const me = await api.post<MeDto>('/auth/verify', { contact, code });
+    setState({ status: 'signed-in', me });
   }, []);
 
   const signOut = useCallback(

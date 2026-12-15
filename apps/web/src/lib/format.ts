@@ -17,6 +17,23 @@ export function percent(bp: number): string {
   return `${(bp / 100).toLocaleString('en-PH', { maximumFractionDigits: 2 })}%`;
 }
 
+/** 'YYYY-MM-DD' business date for display: "Feb 5, 2026" */
+export function formatCivil(date: string | null | undefined): string {
+  if (!date) return '—';
+  const [y, m, d] = date.split('-').map(Number);
+  return new Date(Date.UTC(y!, m! - 1, d!)).toLocaleDateString('en-PH', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+/** Today's date in Manila as 'YYYY-MM-DD' */
+export function todayManila(now = Date.now()): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+}
+
 export function formatDate(ms: number): string {
   return new Date(ms).toLocaleDateString('en-PH', { year: 'numeric', month: 'short', day: 'numeric' });
 }

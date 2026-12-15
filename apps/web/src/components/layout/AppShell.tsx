@@ -1,4 +1,5 @@
-import { Bell, Home, LogOut, Moon, Sun } from 'lucide-react';
+import { can } from '@lendify/domain';
+import { Banknote, BarChart3, Bell, Home, LayoutList, LogOut, Moon, PhoneCall, Settings, Sun, Users } from 'lucide-react';
 import { useState, type ComponentType } from 'react';
 import { Link, NavLink, Outlet } from 'react-router';
 import { useMe } from '../../api/hooks';
@@ -12,7 +13,19 @@ import { Logo, LogoMark } from './Logo';
 type NavItem = { to: string; label: string; icon: ComponentType<{ className?: string }>; badge?: number; end?: boolean };
 
 function useNavItems(): NavItem[] {
-  return [{ to: '/', label: 'Home', icon: Home, end: true }];
+  const me = useMe().data;
+  if (!me) return [{ to: '/', label: 'Home', icon: Home, end: true }];
+  const r = me.role;
+  const items: (NavItem | false)[] = [
+    { to: '/', label: 'Home', icon: Home, end: true },
+    { to: '/clients', label: 'Clients', icon: Users },
+    { to: '/loans', label: 'Loans', icon: LayoutList },
+    can(r, 'collections.work') && { to: '/collections', label: 'Collections', icon: PhoneCall },
+    can(r, 'payment.remit') && { to: '/remittances', label: 'Remittances', icon: Banknote },
+    can(r, 'reports.view') && { to: '/reports', label: 'Reports', icon: BarChart3 },
+    can(r, 'staff.manage') && { to: '/admin', label: 'Admin', icon: Settings },
+  ];
+  return items.filter((i): i is NavItem => i !== false);
 }
 
 function CountBadge({ n, className }: { n?: number; className?: string }) {
@@ -108,7 +121,7 @@ export function AppShell() {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-5xl flex-1 px-4 pt-6 pb-28 md:px-8 md:pt-8 md:pb-12">
+        <main className="mx-auto w-full max-w-7xl flex-1 px-4 pt-6 pb-28 md:px-8 md:pt-8 md:pb-12">
           <Outlet />
         </main>
       </div>

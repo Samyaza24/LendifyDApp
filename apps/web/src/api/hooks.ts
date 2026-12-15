@@ -8,15 +8,21 @@ import { api, errorMessage } from '../lib/api';
 const POLL_MS = 30_000;
 
 export function useMe() {
-  return useQuery({ queryKey: ['me'], queryFn: () => api.get<MeDto>('/me'), refetchInterval: POLL_MS });
+  return useQuery({ queryKey: ['/me'], queryFn: () => api.get<MeDto>('/me'), refetchInterval: POLL_MS });
+}
+
+/** GET `path` (relative to /api); pass null to skip */
+export function useApi<T>(path: string | null, options: { poll?: boolean } = {}) {
+  return useQuery({
+    queryKey: [path],
+    enabled: path !== null,
+    queryFn: () => api.get<T>(path!),
+    refetchInterval: options.poll ? POLL_MS : false,
+  });
 }
 
 export function useNotifications() {
-  return useQuery({
-    queryKey: ['notifications'],
-    queryFn: () => api.get<Page<NotificationDto>>('/notifications?limit=50'),
-    refetchInterval: POLL_MS,
-  });
+  return useApi<Page<NotificationDto>>('/notifications?limit=50', { poll: true });
 }
 
 /** A server mutation: on success shows `success` and refreshes all queries; on failure shows the error. */
