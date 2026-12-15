@@ -224,6 +224,43 @@ export interface NotificationDto {
   createdAt: Millis;
 }
 
+/** Public proof that an audit entry is unchanged and was published on a blockchain */
+export interface VerificationDto {
+  entry: {
+    id: number;
+    at: Millis;
+    action: string;
+    entityType: string;
+    hash: string;
+    intact: boolean;
+    /** Non-personal facts a document holder can compare: terms fingerprint, payment amount */
+    details: Record<string, string | number>;
+  };
+  anchor: {
+    merkleRoot: string;
+    network: string;
+    txHash: string;
+    blockNumber: number;
+    confirmedAt: Millis;
+    explorerUrl: string | null;
+    proof: { hash: string; side: 'left' | 'right' }[];
+    proofValid: boolean;
+  } | null;
+}
+
+export interface AnchorDto {
+  id: number;
+  fromAuditId: number;
+  toAuditId: number;
+  merkleRoot: string;
+  network: string;
+  txHash: string | null;
+  blockNumber: number | null;
+  status: 'pending' | 'confirmed' | 'failed';
+  createdAt: Millis;
+  confirmedAt: Millis | null;
+}
+
 export interface AuditEntryDto {
   id: number;
   at: Millis;
@@ -232,4 +269,5 @@ export interface AuditEntryDto {
   entityType: string;
   entityId: string;
   data: Record<string, unknown>;
+  hash: string;
 }

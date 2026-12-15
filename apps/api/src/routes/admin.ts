@@ -111,6 +111,7 @@ export const adminRoutes =
             entityType: r.entityType,
             entityId: r.entityId,
             data: r.data,
+            hash: r.hash,
           })),
           nextCursor: rows.length > limit ? String(page.at(-1)!.id) : null,
         };

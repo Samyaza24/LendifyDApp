@@ -24,6 +24,7 @@ const deps: Deps = {
   messenger: consoleMessenger(console),
   queue: noQueue,
   storage: memoryStorage(),
+  chain: null,
 };
 try {
   const admin = await createStaff(deps, null, {

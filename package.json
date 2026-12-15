@@ -12,6 +12,7 @@
   },
   "scripts": {
     "setup:env": "node scripts/setup-env.mjs",
+    "check:lock": "node scripts/check-lock.mjs",
     "services": "docker compose -f infra/docker-compose.yml up -d --wait",
     "dev": "turbo run dev dev:worker --parallel",
     "build": "turbo run build",

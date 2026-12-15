@@ -1,7 +1,11 @@
 // End-to-end workflows through the HTTP API on an in-process database.
 
+import { createHash } from 'node:crypto';
+import { auditLog } from '@lendify/db';
+import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { handleMessage } from './jobs.ts';
+import { merkleProof, merkleRoot, verifyProof } from './services/anchor.ts';
 import type { MessageJob } from './ports.ts';
 import { clientSendTime } from './services/notify.ts';
 import { createHarness, staffMember, type Client, type Harness } from './testing.ts';
@@ -276,6 +280,54 @@ describe('access', () => {
     const staff = (await o.admin.get('/staff')).json.find((s: { id: string }) => s.id === o.cashier.id);
     await o.admin.put(`/staff/${o.cashier.id}`, { ...staff, contact: { channel: 'sms', destination: staff.contact.value }, active: false });
     expect((await o.cashier.get('/me')).status).toBe(401);
+  });
+});
+
+describe('blockchain proof', () => {
+  it('anchors audit entries and proves documents and receipts against the published root', async () => {
+    for (let n = 1; n <= 9; n++) {
+      const leaves = Array.from({ length: n }, (_, i) => createHash('sha256').update(String(i)).digest('hex'));
+      const root = merkleRoot(leaves);
+      leaves.forEach((leaf, i) => expect(verifyProof(leaf, merkleProof(leaves, i), root)).toBe(true));
+      expect(verifyProof(leaves[0]!, merkleProof(leaves, 0), 'f'.repeat(64))).toBe(false);
+    }
+
+    const o = await office();
+    const loan = await releasedLoan(o);
+    const id = loan.loan.id;
+    await o.cashier.post(`/loans/${id}/payments`, { date: '2026-01-05', amount: 1_000_00, method: 'cash' });
+    const first = (await o.admin.post('/admin/sweep')).json.anchor;
+    expect(first).toBeGreaterThan(0);
+    expect((await o.admin.post('/admin/sweep')).json.anchor).toBeNull();
+
+    const audit = (await o.admin.get(`/audit?entityId=${id}`)).json.items as { action: string; hash: string }[];
+    const paid = audit.find((a) => a.action === 'loan.payment_posted')!;
+    const prepared = audit.find((a) => a.action === 'loan.documents_prepared')!;
+
+    // Anyone can verify, without signing in
+    const check = async (hash: string) => (await h.app.inject({ method: 'GET', url: `/api/public/verify/${hash}` })).json();
+    let v = await check(paid.hash);
+    expect(v.entry).toMatchObject({ action: 'loan.payment_posted', intact: true, details: { amount: 1_000_00, index: 0 } });
+    expect(v.anchor).toMatchObject({ network: 'fake', proofValid: true });
+    expect(Object.keys(v.entry.details)).toEqual(['amount', 'index']);
+    v = await check(prepared.hash);
+    expect(v.entry.details.termsHash).toBe(loan.loan.termsHash);
+    expect((await h.app.inject({ method: 'GET', url: `/api/public/verify/${'0'.repeat(64)}` })).statusCode).toBe(404);
+
+    // Later entries go into the next anchor; earlier proofs still hold
+    await o.cashier.post(`/loans/${id}/payments`, { date: '2026-01-05', amount: 500_00, method: 'cash' });
+    const second = (await o.admin.post('/admin/sweep')).json.anchor;
+    const anchors = (await o.admin.get('/anchors')).json;
+    expect(anchors[0]).toMatchObject({ id: second, fromAuditId: anchors[1].toAuditId + 1, status: 'confirmed' });
+    expect((await check(paid.hash)).anchor.proofValid).toBe(true);
+
+    // Editing a stored entry is detected
+    await h.conn.db
+      .update(auditLog)
+      .set({ data: { type: 'payment_posted', index: 0, amount: 9_999_00 } })
+      .where(eq(auditLog.hash, paid.hash));
+    expect((await check(paid.hash)).entry.intact).toBe(false);
+    expect((await o.admin.get('/audit/verify')).json.ok).toBe(false);
   });
 });
 

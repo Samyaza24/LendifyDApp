@@ -6,7 +6,7 @@ import type { StaffRole } from '@lendify/domain';
 import { buildApp, type App } from './app.ts';
 import { loadConfig } from './config.ts';
 import type { Deps } from './context.ts';
-import { memoryStorage, type Messenger, type Queue } from './ports.ts';
+import { fakeChain, memoryStorage, type Messenger, type Queue } from './ports.ts';
 import { createStaff } from './services/staff.ts';
 
 export const DAY = 86_400_000;
@@ -61,6 +61,7 @@ export async function createHarness(): Promise<Harness> {
     messenger,
     queue,
     storage: memoryStorage(),
+    chain: fakeChain(),
   };
   const app = await buildApp(deps);
   const keepAlive = () => conn.db.update(sessions).set({ lastSeenAt: new Date(now), expiresAt: new Date(now + 12 * 3_600_000) });

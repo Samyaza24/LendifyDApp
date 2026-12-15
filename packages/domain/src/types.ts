@@ -172,7 +172,7 @@ export type EventKind =
   | { type: 'approved' }
   | { type: 'rejected'; reason: string }
   | { type: 'cancelled'; reason: string }
-  | { type: 'documents_prepared'; releaseDate: CivilDate }
+  | { type: 'documents_prepared'; releaseDate: CivilDate; termsHash: string }
   | { type: 'signed' }
   | { type: 'released'; netProceeds: Centavos }
   | { type: 'payment_posted'; index: number; amount: Centavos }

@@ -229,7 +229,7 @@ export function prepareDocuments(
   loan.termsHash = hashTerms(canonicalTerms(loan));
   loan.signedAt = null;
   loan.status = 'approved';
-  push(loan, actor.id, { type: 'documents_prepared', releaseDate }, now);
+  push(loan, actor.id, { type: 'documents_prepared', releaseDate, termsHash: loan.termsHash }, now);
 }
 
 /** Record that the client signed the documents carrying `termsHash` */

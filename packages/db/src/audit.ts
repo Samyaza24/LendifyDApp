@@ -66,6 +66,13 @@ export interface ChainCheck {
   brokenAt: number | null;
 }
 
+/** Recompute a stored entry's hash from its content and `prevHash` */
+export function recomputeHash(row: typeof auditLog.$inferSelect): string {
+  return hashEntry(row.prevHash, row.at, row);
+}
+
+export const GENESIS_HASH = GENESIS;
+
 /** Walk the chain in pages and recompute every hash */
 export async function verifyAuditChain(db: Db, pageSize = 1000): Promise<ChainCheck> {
   let prev = GENESIS;

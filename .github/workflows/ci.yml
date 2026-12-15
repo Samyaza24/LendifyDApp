@@ -20,6 +20,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run check:lock
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run format:check
@@ -60,6 +61,8 @@ jobs:
           node dist/worker.js > worker.log 2>&1 &
           for i in $(seq 1 30); do curl -fs http://localhost:4000/api/health && break; sleep 1; done
           curl -fs http://localhost:4000/api/health
+          # codes go only to staff: create the first administrator with the CLI
+          node dist/create-admin.js "CI Admin" ci@example.com
           # a sign-in code request goes through the CSRF check, the database and the console messenger
           curl -fs -X POST http://localhost:4000/api/auth/code -H 'content-type: application/json' -H 'x-csrf: 1' \
             -d '{"channel":"email","destination":"ci@example.com"}'

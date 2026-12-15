@@ -39,6 +39,18 @@ const schema = z
     SMS_SENDER_NAME: z.string().default('LENDIFY'),
     RESEND_API_KEY: z.string().optional(),
     EMAIL_FROM: z.string().default('Lendify <no-reply@lendify.ph>'),
+
+    /** none: no anchoring; fake: record locally (development); evm: publish to an EVM chain */
+    CHAIN_DRIVER: z.enum(['none', 'fake', 'evm']).default('none'),
+    CHAIN_RPC_URL: z.string().url().optional(),
+    /** 8453 Base mainnet, 84532 Base Sepolia */
+    CHAIN_ID: z.coerce.number().int().default(84532),
+    /** 0x-prefixed hex key of the anchoring wallet, from the secret manager */
+    CHAIN_PRIVATE_KEY: z
+      .string()
+      .regex(/^0x[0-9a-fA-F]{64}$/)
+      .optional(),
+    CHAIN_EXPLORER_URL: z.string().url().default('https://sepolia.basescan.org'),
   })
   .superRefine((c, ctx) => {
     if (c.NODE_ENV !== 'production') return;
@@ -47,6 +59,8 @@ const schema = z
     need(c.MESSENGER !== 'live' || !!(c.SEMAPHORE_API_KEY && c.RESEND_API_KEY), 'SEMAPHORE_API_KEY and RESEND_API_KEY are required');
     need(c.STORAGE_DRIVER === 's3', 'STORAGE_DRIVER must be "s3" in production');
     need(!!c.REDIS_URL, 'REDIS_URL is required in production so rate limits hold across instances');
+    need(c.CHAIN_DRIVER !== 'fake', 'CHAIN_DRIVER cannot be "fake" in production');
+    need(c.CHAIN_DRIVER !== 'evm' || !!(c.CHAIN_RPC_URL && c.CHAIN_PRIVATE_KEY), 'CHAIN_RPC_URL and CHAIN_PRIVATE_KEY are required');
   });
 
 export type Config = z.infer<typeof schema> & { cookieSecure: boolean };

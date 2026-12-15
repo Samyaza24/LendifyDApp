@@ -33,6 +33,13 @@ export interface MessageJob {
   channels: ('sms' | 'email')[];
 }
 
+/** Publishes a 32-byte hash on a public chain */
+export interface Chain {
+  network: string;
+  publish(rootHex: string): Promise<{ txHash: string; blockNumber: number }>;
+  explorerTxUrl(txHash: string): string;
+}
+
 export interface Storage {
   put(key: string, body: Buffer, contentType: string): Promise<void>;
   get(key: string): Promise<{ body: Buffer; contentType: string } | null>;
@@ -70,6 +77,59 @@ export function liveMessenger(config: Config): Messenger {
       });
       if (!res.ok) throw new Error(`Email failed: ${res.status} ${await res.text()}`);
     },
+  };
+}
+
+// ---------- chains ----------
+
+export async function chainFor(config: Config): Promise<Chain | null> {
+  if (config.CHAIN_DRIVER === 'evm') return evmChain(config);
+  return config.CHAIN_DRIVER === 'fake' ? fakeChain() : null;
+}
+
+/** Records publications in memory (development and tests) */
+export function fakeChain(): Chain & { published: string[] } {
+  const published: string[] = [];
+  return {
+    network: 'fake',
+    published,
+    async publish(rootHex) {
+      published.push(rootHex);
+      return { txHash: `0x${rootHex}`, blockNumber: published.length };
+    },
+    explorerTxUrl: (txHash) => `about:blank#${txHash}`,
+  };
+}
+
+/** A zero-value transaction to the wallet itself carrying the root as calldata (no contract needed) */
+export async function evmChain(config: Config): Promise<Chain> {
+  const { createWalletClient, createPublicClient, http, defineChain } = await import('viem');
+  const { privateKeyToAccount } = await import('viem/accounts');
+  const { base, baseSepolia } = await import('viem/chains');
+  const chain =
+    config.CHAIN_ID === base.id
+      ? base
+      : config.CHAIN_ID === baseSepolia.id
+        ? baseSepolia
+        : defineChain({
+            id: config.CHAIN_ID,
+            name: `chain-${config.CHAIN_ID}`,
+            nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+            rpcUrls: { default: { http: [config.CHAIN_RPC_URL!] } },
+          });
+  const account = privateKeyToAccount(config.CHAIN_PRIVATE_KEY as `0x${string}`);
+  const transport = http(config.CHAIN_RPC_URL);
+  const wallet = createWalletClient({ account, chain, transport });
+  const reader = createPublicClient({ chain, transport });
+  return {
+    network: chain.name,
+    async publish(rootHex) {
+      const hash = await wallet.sendTransaction({ to: account.address, value: 0n, data: `0x${rootHex}` });
+      const receipt = await reader.waitForTransactionReceipt({ hash });
+      if (receipt.status !== 'success') throw new Error(`Anchor transaction ${hash} failed`);
+      return { txHash: hash, blockNumber: Number(receipt.blockNumber) };
+    },
+    explorerTxUrl: (txHash) => `${config.CHAIN_EXPLORER_URL}/tx/${txHash}`,
   };
 }
 

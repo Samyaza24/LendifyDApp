@@ -1,7 +1,7 @@
 import { connect, createFieldCrypto, migrateDatabase } from '@lendify/db';
 import { buildApp } from './app.ts';
 import { loadConfig } from './config.ts';
-import { consoleMessenger, diskStorage, liveMessenger, s3Storage } from './ports.ts';
+import { chainFor, consoleMessenger, diskStorage, liveMessenger, s3Storage } from './ports.ts';
 import { bossQueue, startBoss } from './queue.ts';
 
 const config = loadConfig();
@@ -19,6 +19,7 @@ const app = await buildApp(
     messenger: config.MESSENGER === 'live' ? liveMessenger(config) : consoleMessenger(console),
     queue: bossQueue(boss),
     storage: config.STORAGE_DRIVER === 's3' ? s3Storage(config) : diskStorage(config.STORAGE_DIR),
+    chain: await chainFor(config),
   },
   { logger: config.NODE_ENV === 'development' ? { transport: { target: 'pino-pretty' } } : true },
 );

@@ -19,6 +19,7 @@ import { catalogRoutes } from './routes/catalog.ts';
 import { collectionRoutes } from './routes/collections.ts';
 import { loanRoutes } from './routes/loans.ts';
 import { notificationRoutes } from './routes/notifications.ts';
+import { publicRoutes } from './routes/public.ts';
 import { reportRoutes } from './routes/reports.ts';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -81,6 +82,7 @@ export async function buildApp(deps: Deps, options: { logger?: FastifyServerOpti
       await api.register(collectionRoutes(deps));
       await api.register(reportRoutes(deps));
       await api.register(notificationRoutes(deps));
+      await api.register(publicRoutes(deps));
     },
     { prefix: '/api' },
   );

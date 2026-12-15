@@ -133,6 +133,7 @@ export interface LoanDocInput {
   loanNo: string;
   client: PartyInfo;
   coMakers: PartyInfo[];
+  verifyUrl: string | null;
 }
 
 function schedule(w: Writer, loan: Loan) {
@@ -225,6 +226,7 @@ export async function renderLoanDocuments(input: LoanDocInput): Promise<Uint8Arr
   w.space(12);
   w.text('Terms fingerprint (SHA-256). Any change to the terms changes this value:', { size: 8, muted: true, gap: 0 });
   w.text(loan.termsHash ?? '-', { size: 8 });
+  if (input.verifyUrl) w.text(`Verify these terms on the blockchain: ${input.verifyUrl}`, { size: 8, muted: true });
   return w.save();
 }
 

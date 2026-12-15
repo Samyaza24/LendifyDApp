@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { requireCan, type SessionUser } from '../auth.ts';
 import { todayOf, type Deps } from '../context.ts';
 import { cash, collections, disbursements, portfolio } from '../services/reports.ts';
+import { runAnchor } from '../services/anchor.ts';
 import { runReminders, runSweep } from '../services/sweep.ts';
 
 const range = z.object({ from: civilDate, to: civilDate, branchId: z.uuid().optional() });
@@ -45,6 +46,6 @@ export const reportRoutes =
     /** Run the nightly jobs now (administrators) */
     app.post('/admin/sweep', { schema: { tags: ['admin'] } }, async (req) => {
       requireCan(req, 'staff.manage');
-      return { sweep: await runSweep(deps), reminders: await runReminders(deps) };
+      return { sweep: await runSweep(deps), reminders: await runReminders(deps), anchor: await runAnchor(deps) };
     });
   };

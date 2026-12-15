@@ -56,6 +56,7 @@ import {
 import { staffFor, type Notice } from '../services/notify.ts';
 import { renderLoanDocuments, renderReceipt, renderStatement } from '../services/pdf.ts';
 import { getSettings } from '../services/settings.ts';
+import { eventHash, verifyUrl } from '../services/anchor.ts';
 import { staffNames } from '../services/staff.ts';
 
 const params = z.object({ id: z.uuid() });
@@ -360,6 +361,7 @@ export const loanRoutes =
       const client = await getClient(deps, user, loan.clientId);
       const coMakers = await Promise.all(loan.coMakerIds.map((c) => getClient(deps, user, c)));
       const bytes = await renderLoanDocuments({
+        verifyUrl: verifyUrl(deps, await eventHash(deps, loan.id, 'loan.documents_prepared')),
         settings: await getSettings(deps.db),
         loan,
         loanNo,
@@ -398,7 +400,7 @@ export const loanRoutes =
         payment,
         balanceAfter: ledger({ ...loan, payments: loan.payments.filter((p) => p.index <= payment.index) }, payment.date).outstanding,
         postedByName: names[payment.postedBy] ?? '',
-        verifyUrl: null,
+        verifyUrl: verifyUrl(deps, await eventHash(deps, loan.id, 'loan.payment_posted', payment.index)),
       });
       return pdf(reply, `${payment.receiptNo}.pdf`, bytes);
     });
