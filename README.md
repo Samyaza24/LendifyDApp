@@ -109,7 +109,9 @@ CI runs all of these, boots the API and worker against a real Postgres, and buil
   serves) and `node dist/worker.js`. Set `REDIS_URL` so rate limits are shared across API instances.
 - **Web:** build `apps/web` and serve `dist` from a CDN with `/api/*` routed to the API on the same domain. Fall back to
   `index.html` for unknown paths.
-- **Database:** managed PostgreSQL 16 with point-in-time recovery.
+- **Database:** managed PostgreSQL 16 or later with point-in-time recovery. The demo staging database is a free Neon
+  project in Singapore, linked with `neon init` (`neon.ts`, `.neon/`). Its connection strings and staging keys live in
+  `.env.neon`, which is never committed; local development keeps `.env` on a local database.
 - **Blockchain:** `CHAIN_DRIVER=evm`, `CHAIN_RPC_URL`, `CHAIN_ID` (8453 Base, 84532 Base Sepolia) and
   `CHAIN_PRIVATE_KEY` for a wallet holding a little ETH for fees (about one transaction a day).
 - **Secrets:** see `.env.example`. Back up `ENCRYPTION_KEY`: without it, client personal data cannot be read.

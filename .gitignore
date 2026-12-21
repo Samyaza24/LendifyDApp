@@ -47,3 +47,4 @@ apps/api/migrations/
 # Playwright output
 test-results/
 playwright-report/
+.neon
