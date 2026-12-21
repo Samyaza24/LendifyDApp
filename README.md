@@ -78,6 +78,20 @@ npm run create-admin -- "Your Name" +639171234567
 npm run dev                                          # web, API and worker
 ```
 
+## Demo data
+
+```bash
+npm run seed:demo
+```
+
+Fills an empty database (staff accounts may exist) with Bayanihan Lending Corp.: two branches, a head office, staff in
+every role, three products (salary, weekly microfinance, vehicle-secured) and about ten months of lending: roughly 300
+loans in every state, with payments, receipts, remittances, collections, promises, restructures, write-offs and nightly
+blockchain anchors. Every step goes through the API with a simulated clock, so the figures are what real use would
+produce. Run it with the API stopped in lite mode. Contacts are `@example.com` addresses, which never deliver.
+
+The script prints the sign-in emails for each role and for a portal client (`juan.delacruz@example.com`).
+
 ## Tests and checks
 
 ```bash

@@ -1,6 +1,6 @@
 // Workflow actions for one loan, shown by status and the signed-in role.
 
-import type { LoanDetailDto, ProductDto, StaffDto } from '@lendify/api/dto';
+import type { LoanDetailDto, ProductDto, SettingsDto, StaffDto } from '@lendify/api/dto';
 import { PAYMENT_METHODS, can, type PaymentMethod } from '@lendify/domain';
 import { FileText, Printer } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
@@ -102,6 +102,7 @@ export function LoanActions({ d }: { d: LoanDetailDto }) {
   const [installments, setInstallments] = useState('');
   const staff = useApi<StaffDto[]>(open === 'collector' ? '/staff' : null);
   const products = useApi<ProductDto[]>(open === 'restructure' ? '/products' : null);
+  const settings = useApi<SettingsDto>(loan.status === 'active' ? '/settings' : null);
   const restructure = useAction((body: unknown) => api.post<LoanDetailDto>(`${path}/restructure`, body), {
     success: (out) => `Restructure application ${out.loanNo} created`,
     onSuccess: (out) => navigate(`/loans/${out.loan.id}`),
@@ -173,7 +174,9 @@ export function LoanActions({ d }: { d: LoanDetailDto }) {
   }
   if (s === 'active' && can(role, 'collections.assign')) buttons.push(btn('collector', 'Assign collector'));
   if (s === 'active' && can(role, 'loan.restructure')) buttons.push(btn('restructure', 'Restructure'));
-  if (s === 'active' && can(role, 'loan.write_off')) buttons.push(btn('writeoff', 'Write off', 'danger'));
+  // Write-off is offered only once the loan reaches the company's threshold; the API enforces it too
+  const writeOffDue = settings.data !== undefined && (d.ledger?.dpd ?? 0) >= settings.data.writeOffDpd;
+  if (s === 'active' && writeOffDue && can(role, 'loan.write_off')) buttons.push(btn('writeoff', 'Write off', 'danger'));
   if (s === 'written_off' && loan.collateral?.status === 'held' && can(role, 'collateral.foreclose'))
     buttons.push(btn('foreclose', 'Foreclose collateral', 'danger'));
   buttons.push(btn('note', 'Add note'));

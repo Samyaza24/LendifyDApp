@@ -154,7 +154,11 @@ export async function verifyEntry(deps: Deps, hash: string): Promise<Verificatio
       txHash: anchor.txHash!,
       blockNumber: anchor.blockNumber!,
       confirmedAt: anchor.confirmedAt!.getTime(),
-      explorerUrl: deps.chain?.explorerTxUrl(anchor.txHash!) ?? null,
+      // Only anchors on the configured public chain have an explorer page
+      explorerUrl:
+        deps.chain && deps.chain.network !== 'fake' && anchor.network === deps.chain.network
+          ? deps.chain.explorerTxUrl(anchor.txHash!)
+          : null,
       proof,
       proofValid: verifyProof(row.hash, proof, anchor.merkleRoot),
     },

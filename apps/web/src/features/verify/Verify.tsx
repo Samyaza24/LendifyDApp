@@ -67,7 +67,7 @@ export function Verify() {
                   ['Record fingerprint', <Mono key="h">{v.entry.hash}</Mono>],
                   ...(v.anchor
                     ? ([
-                        ['Network', v.anchor.network],
+                        ['Network', v.anchor.network === 'fake' ? 'Local test chain (not public)' : v.anchor.network],
                         ['Published root', <Mono key="r">{v.anchor.merkleRoot}</Mono>],
                         ['Block', v.anchor.blockNumber],
                         [

@@ -1,9 +1,9 @@
 // Client portal: sign in with a code, then see your own loans. Read-only.
 
 import type { PortalLoanDetailDto, PortalLoanDto, PortalMeDto } from '@lendify/api/dto';
-import { unpaid } from '@lendify/domain';
+import { unpaid, type ContactBody } from '@lendify/domain';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, FileText, LogOut, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, FileText, LogOut, Mail, MessageSquareText, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 import { Link, Route, Routes, useParams } from 'react-router';
 import { Logo } from '../../components/layout/Logo';
@@ -14,6 +14,7 @@ import { Field, Input } from '../../components/ui/Field';
 import { ErrorState, Skeleton, Stat } from '../../components/ui/misc';
 import { Table } from '../../components/ui/Table';
 import { ApiError, api, errorMessage } from '../../lib/api';
+import { cx } from '../../lib/cx';
 import { formatCivil, peso } from '../../lib/format';
 
 const normalisePhone = (raw: string) => {
@@ -64,12 +65,14 @@ function PortalHeader({ me }: { me: PortalMeDto }) {
 
 function PortalSignIn() {
   const qc = useQueryClient();
-  const [phone, setPhone] = useState('');
+  const [channel, setChannel] = useState<ContactBody['channel']>('sms');
+  const [destination, setDestination] = useState('');
   const [code, setCode] = useState('');
   const [sent, setSent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const contact = () => ({ channel: 'sms' as const, destination: normalisePhone(phone) });
+  const contact = (): ContactBody =>
+    channel === 'sms' ? { channel, destination: normalisePhone(destination) } : { channel, destination: destination.trim().toLowerCase() };
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
     setError(null);
@@ -85,7 +88,7 @@ function PortalSignIn() {
     <div className="mx-auto flex min-h-dvh max-w-sm flex-col justify-center px-6">
       <Logo />
       <h1 className="mt-8 text-2xl font-semibold tracking-tight">My loans</h1>
-      <p className="mt-2 text-sm text-muted">Sign in with the mobile number you gave your lending company.</p>
+      <p className="mt-2 text-sm text-muted">Sign in with the mobile number or email you gave your lending company.</p>
       {error && (
         <p role="alert" className="mt-4 rounded-lg bg-bad-soft px-4 py-3 text-sm text-bad">
           {error}
@@ -106,22 +109,61 @@ function PortalSignIn() {
           });
         }}
       >
-        <Field label="Mobile number">
-          {(p) => (
-            <Input
-              {...p}
-              type="tel"
-              inputMode="tel"
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              placeholder="0917 123 4567"
+        <div role="tablist" aria-label="Sign in with" className="grid grid-cols-2 rounded-lg border border-line bg-surface p-1">
+          {(
+            [
+              ['sms', 'Mobile number', MessageSquareText],
+              ['email', 'Email', Mail],
+            ] as const
+          ).map(([value, label, Icon]) => (
+            <button
+              key={value}
+              type="button"
+              role="tab"
+              aria-selected={channel === value}
               disabled={sent}
-              required
-            />
-          )}
+              onClick={() => {
+                setChannel(value);
+                setDestination('');
+              }}
+              className={cx(
+                'flex items-center justify-center gap-2 rounded-md py-2 text-sm font-medium disabled:opacity-60',
+                channel === value ? 'bg-accent-soft text-accent' : 'text-muted hover:text-fg',
+              )}
+            >
+              <Icon className="size-4" /> {label}
+            </button>
+          ))}
+        </div>
+        <Field label={channel === 'sms' ? 'Mobile number' : 'Email address'}>
+          {(p) =>
+            channel === 'sms' ? (
+              <Input
+                {...p}
+                type="tel"
+                inputMode="tel"
+                value={destination}
+                onChange={(e) => setDestination(e.target.value)}
+                placeholder="0917 123 4567"
+                disabled={sent}
+                required
+              />
+            ) : (
+              <Input
+                {...p}
+                type="email"
+                autoComplete="email"
+                value={destination}
+                onChange={(e) => setDestination(e.target.value)}
+                placeholder="you@example.com"
+                disabled={sent}
+                required
+              />
+            )
+          }
         </Field>
         {sent && (
-          <Field label="6-digit code" hint="Sent by SMS. It expires in 10 minutes.">
+          <Field label="6-digit code" hint={`Sent by ${channel === 'sms' ? 'SMS' : 'email'}. It expires in 10 minutes.`}>
             {(p) => (
               <Input
                 {...p}
@@ -136,9 +178,21 @@ function PortalSignIn() {
             )}
           </Field>
         )}
-        <Button type="submit" size="lg" className="w-full" loading={busy} disabled={sent ? code.length !== 6 : !phone.trim()}>
+        <Button type="submit" size="lg" className="w-full" loading={busy} disabled={sent ? code.length !== 6 : !destination.trim()}>
           {sent ? 'Sign in' : 'Send me a code'}
         </Button>
+        {sent && (
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 text-sm text-muted hover:text-fg"
+            onClick={() => {
+              setSent(false);
+              setCode('');
+            }}
+          >
+            <ArrowLeft className="size-4" /> Change {channel === 'sms' ? 'number' : 'email'}
+          </button>
+        )}
       </form>
     </div>
   );

@@ -16,7 +16,8 @@
     "build": "tsup",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "create-admin": "tsx --env-file-if-exists=../../.env src/cli/create-admin.ts"
+    "create-admin": "tsx --env-file-if-exists=../../.env src/cli/create-admin.ts",
+    "seed:demo": "tsx --env-file-if-exists=../../.env src/cli/seed-demo.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1189.0",

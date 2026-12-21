@@ -25,7 +25,8 @@ import { reportRoutes } from './routes/reports.ts';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
-export async function buildApp(deps: Deps, options: { logger?: FastifyServerOptions['logger'] } = {}) {
+/** `rateLimit: false` is for in-process scripts such as the demo seed, which make thousands of requests */
+export async function buildApp(deps: Deps, options: { logger?: FastifyServerOptions['logger']; rateLimit?: boolean } = {}) {
   const { config } = deps;
   const app = Fastify({
     logger: options.logger ?? false,
@@ -40,12 +41,14 @@ export async function buildApp(deps: Deps, options: { logger?: FastifyServerOpti
   await app.register(cookie);
   await app.register(helmet, { contentSecurityPolicy: { directives: { defaultSrc: ["'none'"], frameAncestors: ["'none'"] } } });
   await app.register(cors, { origin: config.APP_ORIGIN, credentials: true });
-  await app.register(rateLimit, {
-    global: true,
-    max: 300,
-    timeWindow: 60_000,
-    redis: config.REDIS_URL ? new Redis(config.REDIS_URL, { connectTimeout: 500, maxRetriesPerRequest: 1 }) : undefined,
-  });
+  if (options.rateLimit !== false) {
+    await app.register(rateLimit, {
+      global: true,
+      max: 300,
+      timeWindow: 60_000,
+      redis: config.REDIS_URL ? new Redis(config.REDIS_URL, { connectTimeout: 500, maxRetriesPerRequest: 1 }) : undefined,
+    });
+  }
   await app.register(multipart, { limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 0 } });
 
   if (config.NODE_ENV !== 'production') {
