@@ -17,7 +17,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "create-admin": "tsx --env-file-if-exists=../../.env src/cli/create-admin.ts",
-    "seed:demo": "tsx --env-file-if-exists=../../.env src/cli/seed-demo.ts"
+    "seed:demo": "tsx --env-file-if-exists=../../.env src/cli/seed-demo.ts",
+    "demo:reset": "tsx --env-file-if-exists=../../.env src/cli/seed-demo.ts --reset"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1189.0",

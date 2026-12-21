@@ -2,11 +2,11 @@
 // and about ten months of loans in every state. Every step goes through the API with a simulated clock,
 // so balances, receipts, the audit log and its blockchain anchors are exactly what real use produces.
 //
-//   npm run seed:demo
+//   npm run seed:demo      fill an empty database (staff accounts may exist)
+//   npm run demo:reset     erase everything and seed again, keeping your own staff accounts
 //
-// Runs against DATABASE_URL (Postgres, or pglite:<dir> with the lite API stopped). Staff accounts may
-// exist; branches, products, clients and loans must not. Contacts are @example.com addresses, which never
-// deliver, and nothing is sent while seeding.
+// Runs against DATABASE_URL (Postgres, or pglite:<dir> with the lite API stopped). Contacts are
+// @example.com addresses, which never deliver, and nothing is sent while seeding.
 
 import {
   clients,
@@ -20,11 +20,12 @@ import {
   openPglite,
   products,
   sessions,
+  staff,
   verifyAuditChain,
   type Connection,
 } from '@lendify/db';
 import { addDays, civilDateAt, daysBetween, weekday, type CivilDate, type StaffRole } from '@lendify/domain';
-import { and, inArray, isNull, lt } from 'drizzle-orm';
+import { and, inArray, isNull, lt, sql } from 'drizzle-orm';
 import { buildApp, type App } from '../app.ts';
 import { loadConfig } from '../config.ts';
 import type { Deps } from '../context.ts';
@@ -342,9 +343,17 @@ const OUTCOMES: Record<'call' | 'sms' | 'visit', string[]> = {
   ],
 };
 
+const emailOf = (name: string) =>
+  `${name
+    .toLowerCase()
+    .replace(/ñ/g, 'n')
+    .replace(/[^a-z0-9]+/g, '.')
+    .replace(/^\.|\.$/g, '')}@example.com`;
+
 // ---------- connection and app ----------
 
 const config = loadConfig();
+const reset = process.argv.includes('--reset');
 if (config.NODE_ENV === 'production' && !process.argv.includes('--production-ok')) {
   console.error('NODE_ENV is production. Seeding demo data there needs --production-ok.');
   process.exit(1);
@@ -357,6 +366,24 @@ else {
   conn = connect(config.DATABASE_URL, { max: 4 });
 }
 
+const fieldCrypto = createFieldCrypto(config.ENCRYPTION_KEY, config.LOOKUP_KEY);
+
+if (reset) {
+  // Start over: erase every table, keeping only staff accounts that are not the demo's own
+  const demoLookups = new Set([...HEAD_OFFICE, ...BRANCHES.flatMap((b) => b.staff)].map(([name]) => fieldCrypto.lookup(emailOf(name))));
+  const kept = (await conn.db.select().from(staff)).filter((s) => !demoLookups.has(s.contactLookup));
+  const tables = (await conn.db.execute<{ name: string }>(
+    sql`select format('%I.%I', schemaname, tablename) as name from pg_tables where schemaname = 'public'`,
+  )) as unknown as { rows: { name: string }[] };
+  await conn.db.transaction(async (tx) => {
+    await tx.execute(sql.raw(`truncate ${tables.rows.map((t) => t.name).join(', ')} restart identity cascade`));
+    if (kept.length > 0) await tx.insert(staff).values(kept.map((s) => ({ ...s, branchId: null })));
+  });
+  console.log(
+    `Reset: all data erased; kept ${kept.length} staff account(s) of your own (${kept.map((s) => s.name).join(', ') || 'none'}).`,
+  );
+}
+
 const existing = await Promise.all([
   conn.db.select({ id: branchesTable.id }).from(branchesTable).limit(1),
   conn.db.select({ id: products.id }).from(products).limit(1),
@@ -364,7 +391,7 @@ const existing = await Promise.all([
   conn.db.select({ id: loans.id }).from(loans).limit(1),
 ]);
 if (existing.some((rows) => rows.length > 0)) {
-  console.error('The database already has branches, products, clients or loans. seed:demo only fills an empty database.');
+  console.error('The database already has branches, products, clients or loans. To erase it and start over: npm run demo:reset');
   await conn.close();
   process.exit(1);
 }
@@ -387,7 +414,7 @@ const noQueue: Queue = { send: async () => undefined };
 const deps: Deps = {
   config,
   db: conn.db,
-  crypto: createFieldCrypto(config.ENCRYPTION_KEY, config.LOOKUP_KEY),
+  crypto: fieldCrypto,
   clock,
   messenger,
   queue: noQueue,
@@ -421,13 +448,6 @@ async function call(cookie: string, method: 'GET' | 'POST' | 'PUT', url: string,
   if (res.statusCode !== 200) throw new Error(`${method} ${url} → ${res.statusCode}: ${res.body}`);
   return res.json();
 }
-
-const emailOf = (name: string) =>
-  `${name
-    .toLowerCase()
-    .replace(/ñ/g, 'n')
-    .replace(/[^a-z0-9]+/g, '.')
-    .replace(/^\.|\.$/g, '')}@example.com`;
 
 async function signIn(id: string, name: string, role: StaffRole, email: string): Promise<Staff> {
   const contact = { channel: 'email', destination: email };
@@ -1003,7 +1023,12 @@ for (let d = START; d <= today; d = addDays(d, 1)) {
 // Tonight's jobs, run now so the balances, reminders and anchors are current
 await runSweep(deps);
 await runReminders(deps);
-if (deps.chain && (await runAnchor(deps)) !== null) anchors++;
+try {
+  if (deps.chain && (await runAnchor(deps)) !== null) anchors++;
+} catch (e) {
+  // e.g. an unfunded wallet; the data is complete and the nightly job publishes it later
+  console.warn(`Anchoring failed (${(e as Error).message.split('\n')[0]}). Run it later from Admin › Audit & blockchain.`);
+}
 
 // Older notifications have been read; staff sessions made here are not needed
 await conn.db
