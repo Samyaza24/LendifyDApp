@@ -12,11 +12,6 @@ export function parsePeso(text: string): number | null {
   return Math.round(Number(clean) * 100);
 }
 
-/** Basis points as a percentage, e.g. 1250 -> "12.5%" */
-export function percent(bp: number): string {
-  return `${(bp / 100).toLocaleString('en-PH', { maximumFractionDigits: 2 })}%`;
-}
-
 /** 'YYYY-MM-DD' business date for display: "Feb 5, 2026" */
 export function formatCivil(date: string | null | undefined): string {
   if (!date) return '—';
@@ -32,10 +27,6 @@ export function formatCivil(date: string | null | undefined): string {
 /** Today's date in Manila as 'YYYY-MM-DD' */
 export function todayManila(now = Date.now()): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
-}
-
-export function formatDate(ms: number): string {
-  return new Date(ms).toLocaleDateString('en-PH', { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
 export function formatDateTime(ms: number): string {
@@ -58,14 +49,4 @@ export function relativeTime(ms: number, now = Date.now()): string {
     if (Math.abs(diffSec) >= secs) return relative.format(Math.round(diffSec / secs), unit);
   }
   return 'just now';
-}
-
-/** Whole days from now until `ms` (negative once past) */
-export function daysUntil(ms: number, now = Date.now()): number {
-  return Math.ceil((ms - now) / 86_400_000);
-}
-
-export function initials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  return ((parts[0]?.[0] ?? '?') + (parts.length > 1 ? parts[parts.length - 1]![0] : '')).toUpperCase();
 }

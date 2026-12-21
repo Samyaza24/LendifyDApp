@@ -2,8 +2,8 @@
 // payment reminders (08:00). Both work in batches and are safe to re-run.
 
 import { civilDateAt, daysBetween, formatPeso, ledger, unpaid } from '@lendify/domain';
-import { findLoans, loans, openLoanIds, payments, promisesToPay, refreshSnapshot, reminders } from '@lendify/db';
-import { and, eq, gte, inArray, lt, lte, ne, sum } from 'drizzle-orm';
+import { findLoans, openLoanIds, payments, promisesToPay, refreshSnapshot, reminders } from '@lendify/db';
+import { and, eq, gte, lt, lte, ne, sum } from 'drizzle-orm';
 import { todayOf, type Deps } from '../context.ts';
 import { queueMessages } from './notify.ts';
 import { getSettings } from './settings.ts';
@@ -95,13 +95,4 @@ export async function runReminders(deps: Deps): Promise<number> {
     sent++;
   }
   return sent;
-}
-
-/** Active loans whose stored snapshot is older than today (monitoring) */
-export async function staleSnapshots(deps: Deps): Promise<number> {
-  const rows = await deps.db
-    .select({ id: loans.id })
-    .from(loans)
-    .where(and(inArray(loans.status, ['active', 'written_off']), lt(loans.snapshotDate, todayOf(deps))));
-  return rows.length;
 }
