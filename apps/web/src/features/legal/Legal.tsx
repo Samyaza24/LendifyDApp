@@ -1,5 +1,5 @@
 // Plain-language drafts. They must be reviewed by the company's lawyer before
-// launch (Data Privacy Act of 2012, SEC rules on lending); see TODO.md.
+// launch (Data Privacy Act of 2012, SEC rules on lending).
 
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
